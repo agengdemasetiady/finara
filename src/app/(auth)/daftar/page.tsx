@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordInput } from '@/components/ui/PasswordInput';
 import React, { useState } from 'react';
 import Link from 'next/link';
 import {
@@ -23,28 +24,28 @@ const PROFIL_OPTIONS: Array<{
   tags: string[];
   icon: React.ReactNode;
 }> = [
-  {
-    id: 'pelajar',
-    title: 'Pelajar dan remaja',
-    desc: 'Catat uang saku, jajan, dan target menabung untuk barang impian.',
-    tags: ['Uang saku', 'Jajan', 'Tabungan'],
-    icon: <GraduationCap size={26} weight="duotone" />,
-  },
-  {
-    id: 'kos',
-    title: 'Mahasiswa dan anak kos',
-    desc: 'Bagi uang bulanan sampai akhir bulan dengan pengingat tagihan kos dan listrik.',
-    tags: ['Uang bulanan', 'Kos', 'Makan'],
-    icon: <House size={26} weight="duotone" />,
-  },
-  {
-    id: 'umkm',
-    title: 'Pelaku UMKM',
-    desc: 'Pisahkan pemasukan dan biaya usaha untuk memantau laba sederhana tiap bulan.',
-    tags: ['Penjualan', 'Bahan baku', 'Laba'],
-    icon: <Storefront size={26} weight="duotone" />,
-  },
-];
+    {
+      id: 'pelajar',
+      title: 'Pelajar dan remaja',
+      desc: 'Catat uang saku, jajan, dan target menabung untuk barang impian.',
+      tags: ['Uang saku', 'Jajan', 'Tabungan'],
+      icon: <GraduationCap size={26} weight="duotone" />,
+    },
+    {
+      id: 'kos',
+      title: 'Mahasiswa dan anak kos',
+      desc: 'Bagi uang bulanan sampai akhir bulan dengan pengingat tagihan kos dan listrik.',
+      tags: ['Uang bulanan', 'Kos', 'Makan'],
+      icon: <House size={26} weight="duotone" />,
+    },
+    {
+      id: 'umkm',
+      title: 'Pelaku UMKM',
+      desc: 'Pisahkan pemasukan dan biaya usaha untuk memantau laba sederhana tiap bulan.',
+      tags: ['Penjualan', 'Bahan baku', 'Laba'],
+      icon: <Storefront size={26} weight="duotone" />,
+    },
+  ];
 
 export default function DaftarPage() {
   const [step, setStep] = useState<1 | 2>(1);
@@ -246,15 +247,15 @@ export default function DaftarPage() {
                   <label htmlFor="password" className="block text-sm font-semibold mb-1.5">
                     Kata sandi
                   </label>
-                  <input
+                  <PasswordInput
                     id="password"
-                    type="password"
-                    autoComplete="new-password"
+                    autoComplete="current-password"
                     required
+                    disabled={loading}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimal 8 karakter"
-                    className="fn-input"
+                    placeholder="••••••••"
+                    className="fn-input !pr-10"
                   />
                 </div>
 

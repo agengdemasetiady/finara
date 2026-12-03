@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordInput } from '@/components/ui/PasswordInput';
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ubahProfil, ubahKataSandi, hapusAkun } from '@/lib/actions/auth';
@@ -121,11 +122,10 @@ export function PengaturanClient({
           <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
             Kata sandi saat ini
           </label>
-          <input
-            type="password"
+          <PasswordInput
             value={sandiLama}
             onChange={(e) => setSandiLama(e.target.value)}
-            className="fn-input"
+            className="fn-input !pr-10"
           />
         </div>
 
@@ -134,23 +134,21 @@ export function PengaturanClient({
             <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
               Kata sandi baru
             </label>
-            <input
-              type="password"
+            <PasswordInput
               value={sandiBaru}
               onChange={(e) => setSandiBaru(e.target.value)}
               placeholder="Minimal 8 karakter"
-              className="fn-input"
+              className="fn-input !pr-10"
             />
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
               Ulangi kata sandi baru
             </label>
-            <input
-              type="password"
+            <PasswordInput
               value={konfirmasiSandi}
               onChange={(e) => setKonfirmasiSandi(e.target.value)}
-              className="fn-input"
+              className="fn-input !pr-10"
             />
           </div>
         </div>
@@ -179,12 +177,11 @@ export function PengaturanClient({
           <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
             Konfirmasi kata sandi
           </label>
-          <input
-            type="password"
+          <PasswordInput
             value={sandiHapus}
             onChange={(e) => setSandiHapus(e.target.value)}
             placeholder="Masukkan kata sandimu"
-            className="fn-input"
+            className="fn-input !pr-10"
           />
         </div>
 

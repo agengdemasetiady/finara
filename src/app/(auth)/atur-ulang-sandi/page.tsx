@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordInput } from '@/components/ui/PasswordInput';
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { simpanSandiBaru } from '@/lib/actions/auth';
@@ -49,14 +50,13 @@ export default function AturUlangSandiPage() {
           <label htmlFor="password" className="block text-sm font-semibold mb-1.5">
             Kata sandi baru
           </label>
-          <input
+          <PasswordInput
             id="password"
-            type="password"
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Minimal 8 karakter"
-            className="fn-input"
+            className="fn-input !pr-10"
           />
         </div>
 
@@ -64,14 +64,13 @@ export default function AturUlangSandiPage() {
           <label htmlFor="konfirmasi" className="block text-sm font-semibold mb-1.5">
             Ulangi kata sandi baru
           </label>
-          <input
+          <PasswordInput
             id="konfirmasi"
-            type="password"
             required
             value={konfirmasiPassword}
             onChange={(e) => setKonfirmasiPassword(e.target.value)}
             placeholder="Ketik ulang kata sandi"
-            className="fn-input"
+            className="fn-input !pr-10"
           />
         </div>
 
