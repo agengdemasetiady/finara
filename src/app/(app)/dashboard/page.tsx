@@ -9,7 +9,7 @@ import {
   Wallet,
 } from '@phosphor-icons/react/dist/ssr';
 import { subMonths, format, differenceInCalendarDays, parseISO } from 'date-fns';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { sinkronkanNotifikasiTagihan } from '@/lib/actions/tagihan';
 import {
   hitungRingkasan,
@@ -32,23 +32,9 @@ export default async function DashboardPage({
 }: {
   searchParams: Promise<{ bulan?: string; tahun?: string }>;
 }) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) redirect('/masuk');
-
-  const { data: akun } = await supabase
-    .from('akun')
-    .select('id, nama, profil, peran')
-    .eq('id', user.id)
-    .single();
-
-  if (!akun) redirect('/masuk');
+  const { supabase, user, akun } = await getCurrentUserAkun();
+  if (!user || !akun) redirect('/masuk');
   if (akun.peran === 'admin') redirect('/admin');
-
-  await sinkronkanNotifikasiTagihan();
 
   const resolvedParams = await searchParams;
   const now = new Date();
@@ -64,6 +50,7 @@ export default async function DashboardPage({
   const sixMonthsStart = format(subMonths(new Date(tahun, bulan - 1, 1), 5), 'yyyy-MM-01');
 
   const [
+    ,
     { data: trx6Bulan },
     { data: kategoriList },
     { data: anggaranList },
@@ -71,6 +58,7 @@ export default async function DashboardPage({
     { data: setoranList },
     { data: tagihanList },
   ] = await Promise.all([
+    sinkronkanNotifikasiTagihan(),
     supabase
       .from('transaksi')
       .select('id, jumlah, jenis, tanggal, catatan, id_kategori')

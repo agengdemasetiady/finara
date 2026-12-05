@@ -1,7 +1,7 @@
 import React from 'react';
 import { redirect } from 'next/navigation';
 import { FilePdf, FileCsv } from '@phosphor-icons/react/dist/ssr';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { hitungRingkasan } from '@/lib/domain/ringkasan';
 import { formatRupiah, getNamaBulan } from '@/lib/format';
 import type { ProfilTipe } from '@/lib/types/database';
@@ -11,17 +11,8 @@ export default async function LaporanPage({
 }: {
   searchParams: Promise<{ bulan?: string; tahun?: string }>;
 }) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user, akun } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
-
-  const { data: akun } = await supabase
-    .from('akun')
-    .select('profil')
-    .eq('id', user.id)
-    .single();
 
   const resolvedParams = await searchParams;
   const now = new Date();

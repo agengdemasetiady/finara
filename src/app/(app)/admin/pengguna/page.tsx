@@ -1,18 +1,13 @@
 import React from 'react';
 import { redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { AdminPenggunaClient } from '@/components/app/AdminPenggunaClient';
 import type { Akun } from '@/lib/types/database';
 
 export default async function AdminPenggunaPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user, akun } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
-
-  const { data: me } = await supabase.from('akun').select('peran').eq('id', user.id).single();
-  if (me?.peran !== 'admin') redirect('/dashboard');
+  if (akun?.peran !== 'admin') redirect('/dashboard');
 
   const { data: users } = await supabase
     .from('akun')

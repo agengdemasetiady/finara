@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import AppShell from '@/components/app/AppShell';
@@ -33,24 +33,14 @@ const themeInitScript = `
 `;
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  let { supabase, user, akun } = await getCurrentUserAkun();
 
   if (!user) {
     redirect('/masuk');
   }
 
-  const admin = createAdminClient();
-
-  let { data: akun } = await admin
-    .from('akun')
-    .select('id, email, nama, profil, peran, aktif')
-    .eq('id', user.id)
-    .single();
-
   if (!akun) {
+    const admin = createAdminClient();
     const { data: createdAkun, error: upsertErr } = await admin
       .from('akun')
       .upsert({

@@ -1,14 +1,11 @@
 import React from 'react';
 import { redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { NotifikasiClient } from '@/components/app/NotifikasiClient';
 import type { Notifikasi } from '@/lib/types/database';
 
 export default async function NotifikasiPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
 
   const { data: items } = await supabase

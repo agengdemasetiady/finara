@@ -1,21 +1,12 @@
 import React from 'react';
 import { redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { KategoriClient } from '@/components/app/KategoriClient';
 import type { Kategori } from '@/lib/types/database';
 
 export default async function KategoriPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user, akun } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
-
-  const { data: akun } = await supabase
-    .from('akun')
-    .select('profil')
-    .eq('id', user.id)
-    .single();
 
   const profil = akun?.profil || 'kos';
 

@@ -1,16 +1,12 @@
 import React from 'react';
 import { redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { hitungProgresTabungan } from '@/lib/domain/tabungan';
 import { TabunganClient } from '@/components/app/TabunganClient';
 
 export default async function TabunganPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
-
   const [{ data: targetList }, { data: setoranList }] = await Promise.all([
     supabase
       .from('target_tabungan')

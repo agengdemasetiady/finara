@@ -1,5 +1,25 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { cache } from 'react';
+
+export const getCurrentUserAkun = cache(async () => {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { supabase, user: null, akun: null };
+  }
+
+  const { data: akun } = await supabase
+    .from('akun')
+    .select('id, email, nama, profil, peran, aktif')
+    .eq('id', user.id)
+    .single();
+
+  return { supabase, user, akun };
+});
 
 export async function createClient() {
   const cookieStore = await cookies();

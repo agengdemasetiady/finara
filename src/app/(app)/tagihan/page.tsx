@@ -1,15 +1,12 @@
 import React from 'react';
 import { redirect } from 'next/navigation';
 import { differenceInCalendarDays, parseISO } from 'date-fns';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { getTodayISO } from '@/lib/format';
 import { TagihanClient } from '@/components/app/TagihanClient';
 
 export default async function TagihanPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
 
   const { data: tagihanList } = await supabase

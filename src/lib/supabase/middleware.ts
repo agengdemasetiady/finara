@@ -99,7 +99,8 @@ export async function updateSession(request: NextRequest) {
     applySecurityHeaders(redirectRes, false);
     return redirectRes;
   }
+  const isRscRequest = request.headers.get('rsc') === '1';
 
-  applySecurityHeaders(supabaseResponse, isProtected);
+  applySecurityHeaders(supabaseResponse, isProtected && !isRscRequest);
   return supabaseResponse;
 }

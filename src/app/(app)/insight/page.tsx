@@ -2,7 +2,7 @@ import React from 'react';
 import { redirect } from 'next/navigation';
 import { subMonths, format, differenceInCalendarDays, parseISO } from 'date-fns';
 import { Lightbulb, TrendUp, Scales, CalendarCheck } from '@phosphor-icons/react/dist/ssr';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { hitungRingkasan, hitungPengeluaranPerKategori } from '@/lib/domain/ringkasan';
 import { hitungProgresAnggaran } from '@/lib/domain/anggaran';
 import { buatInsight } from '@/lib/domain/insight';
@@ -14,17 +14,9 @@ export default async function InsightPage({
 }: {
   searchParams: Promise<{ bulan?: string; tahun?: string }>;
 }) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user, akun } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
-
-  const { data: akun } = await supabase
-    .from('akun')
-    .select('profil')
-    .eq('id', user.id)
-    .single();
+  if (akun?.peran === 'admin') redirect('/admin');
 
   const resolvedParams = await searchParams;
   const now = new Date();

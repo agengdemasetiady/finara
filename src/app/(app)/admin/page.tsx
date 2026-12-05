@@ -2,21 +2,12 @@ import React from 'react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Users, Receipt, Tag, ShieldCheck } from '@phosphor-icons/react/dist/ssr';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentUserAkun } from '@/lib/supabase/server';
 import type { StatistikSistem } from '@/lib/types/database';
 
 export default async function AdminOverviewPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user, akun } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
-
-  const { data: akun } = await supabase
-    .from('akun')
-    .select('peran, aktif')
-    .eq('id', user.id)
-    .single();
 
   if (!akun || akun.peran !== 'admin' || !akun.aktif) {
     redirect('/dashboard');
