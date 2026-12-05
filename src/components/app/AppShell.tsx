@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useRef, useCallback, Suspense } from 'react';
+import { useFormStatus } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -25,6 +26,7 @@ import {
   Warning,
   CaretLeft,
   CaretRight,
+  CircleNotch,
 } from '@phosphor-icons/react';
 import { keluarAkun } from '@/lib/actions/auth';
 import {
@@ -102,6 +104,60 @@ function getInisial(nama: string): string {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
+function LogoutSubmitButton({ variant = 'desktop' }: { variant?: 'desktop' | 'mobile-tab' | 'mobile-drawer' }) {
+  const { pending } = useFormStatus();
+
+  if (variant === 'mobile-tab') {
+    return (
+      <button
+        type="submit"
+        disabled={pending}
+        className="flex flex-col items-center gap-0.5 text-[11px] font-medium cursor-pointer active:scale-95 transition-all disabled:opacity-60"
+        style={{ color: 'var(--danger)' }}
+      >
+        {pending ? <CircleNotch size={20} className="animate-spin" /> : <SignOut size={20} />}
+        <span>{pending ? 'Keluar...' : 'Keluar'}</span>
+      </button>
+    );
+  }
+
+  if (variant === 'mobile-drawer') {
+    return (
+      <button
+        type="submit"
+        disabled={pending}
+        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold cursor-pointer active:scale-95 transition-all disabled:opacity-65"
+        style={{
+          color: 'var(--danger)',
+          backgroundColor: pending ? 'rgba(220, 38, 38, 0.08)' : 'transparent',
+        }}
+      >
+        {pending ? <CircleNotch size={18} className="animate-spin" /> : <SignOut size={18} />}
+        <span>{pending ? 'Keluar...' : 'Keluar'}</span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="submit"
+      disabled={pending}
+      className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer active:scale-[0.97] transition-all hover:bg-red-500/10 disabled:opacity-70"
+      style={{
+        color: 'var(--danger)',
+        backgroundColor: pending ? 'rgba(220, 38, 38, 0.08)' : undefined,
+      }}
+    >
+      {pending ? (
+        <CircleNotch size={18} className="shrink-0 animate-spin" />
+      ) : (
+        <SignOut size={18} className="shrink-0" />
+      )}
+      <span>{pending ? 'Keluar...' : 'Keluar'}</span>
+    </button>
+  );
+}
+
 export default function AppShell({
   akun,
   categories,
@@ -117,6 +173,7 @@ export default function AppShell({
   const [catatOpen, setCatatOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [settingsSpin, setSettingsSpin] = useState(false);
   const [notifPopupOpen, setNotifPopupOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [pendingPath, setPendingPath] = useState<string | null>(null);
@@ -166,12 +223,26 @@ export default function AppShell({
       setLocalNotifs((prev) => prev.map((item) => ({ ...item, sudah_dibaca: true })));
     }
 
+    function onNotifDeleted(e: Event) {
+      const id = (e as CustomEvent<{ id: string }>).detail?.id;
+      if (!id) return;
+      setLocalNotifs((prev) => prev.filter((item) => item.id !== id));
+    }
+
+    function onNotifClearedRead() {
+      setLocalNotifs((prev) => prev.filter((item) => !item.sudah_dibaca));
+    }
+
     window.addEventListener('finara:notif-read', onNotifRead);
     window.addEventListener('finara:notif-read-all', onNotifReadAll);
+    window.addEventListener('finara:notif-deleted', onNotifDeleted);
+    window.addEventListener('finara:notif-cleared-read', onNotifClearedRead);
 
     return () => {
       window.removeEventListener('finara:notif-read', onNotifRead);
       window.removeEventListener('finara:notif-read-all', onNotifReadAll);
+      window.removeEventListener('finara:notif-deleted', onNotifDeleted);
+      window.removeEventListener('finara:notif-cleared-read', onNotifClearedRead);
     };
   }, []);
 
@@ -201,7 +272,6 @@ export default function AppShell({
     }
   }, []);
 
-  // Sinkronisasi Keluar lintas tab saat tombol Keluar ditekan manual
   useEffect(() => {
     let bc: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
@@ -328,12 +398,11 @@ export default function AppShell({
       {/* Desktop Sidebar */}
       <aside
         aria-label="Navigasi aplikasi"
-        className={`hidden md:flex flex-col fixed inset-y-0 left-0 z-40 border-r transition-[width] duration-300 ${
-          sidebarCollapsed ? 'w-[72px]' : 'w-[232px]'
-        }`}
+        className={`hidden md:flex flex-col fixed inset-y-0 left-0 z-40 border-r transition-[width] duration-300 ease-in-out ${sidebarCollapsed ? 'w-[72px]' : 'w-[232px]'
+          }`}
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
       >
-        <div className="p-3.5 flex flex-col gap-4 overflow-y-auto overflow-x-hidden flex-1">
+        <div className="p-3 flex flex-col gap-4 overflow-y-auto overflow-x-hidden flex-1">
           {sidebarCollapsed ? (
             <div className="h-9 flex items-center justify-center">
               <button
@@ -341,7 +410,7 @@ export default function AppShell({
                 onClick={toggleSidebar}
                 aria-label="Perluas menu samping"
                 title="Perluas menu"
-                className="w-11 h-9 rounded-xl border inline-flex items-center justify-center gap-0.5 cursor-pointer transition-all hover:opacity-85 active:scale-95"
+                className="w-12 h-9 rounded-xl border inline-flex items-center justify-center gap-0.5 cursor-pointer transition-all hover:opacity-85 active:scale-95"
                 style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
               >
                 <span className="fn-display text-lg font-bold leading-none">
@@ -351,7 +420,7 @@ export default function AppShell({
               </button>
             </div>
           ) : (
-            <div className="h-9 flex items-center justify-between pl-3 pr-0.5">
+            <div className="h-9 flex items-center justify-between pl-3.5 pr-0.5">
               <Link
                 href={isAdmin ? '/admin' : '/dashboard'}
                 prefetch={true}
@@ -391,7 +460,7 @@ export default function AppShell({
                   title={sidebarCollapsed ? item.label : undefined}
                   aria-label={item.label}
                   onClick={() => startNav(item.href)}
-                  className="flex items-center gap-3.5 px-3 py-2 rounded-xl font-medium text-sm whitespace-nowrap transition-all active:scale-95"
+                  className="flex items-center gap-3.5 px-3.5 py-2 rounded-xl font-medium text-sm whitespace-nowrap transition-colors active:scale-95"
                   style={{
                     backgroundColor: active ? 'var(--primary-soft)' : 'transparent',
                     color: active ? 'var(--primary)' : 'var(--muted)',
@@ -400,9 +469,8 @@ export default function AppShell({
                 >
                   <Icon size={20} weight={active ? 'fill' : 'regular'} className="shrink-0" />
                   <span
-                    className={`transition-opacity duration-200 ${
-                      sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                    }`}
+                    className={`transition-opacity duration-200 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                      }`}
                   >
                     {item.label}
                   </span>
@@ -426,7 +494,7 @@ export default function AppShell({
                   }
                   aria-label="Notifikasi"
                   onClick={() => startNav('/notifikasi')}
-                  className="relative flex items-center gap-3.5 px-3 py-2 rounded-xl text-sm font-medium whitespace-nowrap active:scale-95 transition-all"
+                  className="relative flex items-center gap-3.5 px-3.5 py-2 rounded-xl text-sm font-medium whitespace-nowrap active:scale-95 transition-colors"
                   style={{
                     backgroundColor: currentPath === '/notifikasi' ? 'var(--primary-soft)' : 'transparent',
                     color: currentPath === '/notifikasi' ? 'var(--primary)' : 'var(--muted)',
@@ -443,9 +511,8 @@ export default function AppShell({
                     )}
                   </span>
                   <span
-                    className={`transition-opacity duration-200 flex items-center gap-2 ${
-                      sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                    }`}
+                    className={`transition-opacity duration-200 flex items-center gap-2 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                      }`}
                   >
                     <span>Notifikasi</span>
                     {liveUnreadCount > 0 && (
@@ -486,16 +553,24 @@ export default function AppShell({
                   href="/pengaturan"
                   prefetch={true}
                   onClick={() => {
+                    setSettingsSpin(true);
                     startNav('/pengaturan');
-                    setProfileMenuOpen(false);
+                    window.setTimeout(() => {
+                      setSettingsSpin(false);
+                      setProfileMenuOpen(false);
+                    }, 180);
                   }}
-                  className="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium hover:opacity-80 transition-opacity"
+                  className="group flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 active:scale-[0.97] hover:bg-[var(--bg)]"
                   style={{
-                    backgroundColor: currentPath === '/pengaturan' ? 'var(--primary-soft)' : 'transparent',
-                    color: currentPath === '/pengaturan' ? 'var(--primary)' : 'inherit',
+                    backgroundColor: currentPath === '/pengaturan' ? 'var(--primary-soft)' : undefined,
+                    color: currentPath === '/pengaturan' ? 'var(--primary)' : 'var(--ink)',
                   }}
                 >
-                  <GearSix size={18} className="shrink-0" />
+                  <GearSix
+                    size={18}
+                    className={`shrink-0 transition-transform duration-300 ${settingsSpin ? 'rotate-90 scale-110' : 'group-hover:rotate-45'
+                      }`}
+                  />
                   <span>Pengaturan Akun</span>
                 </Link>
               )}
@@ -507,14 +582,7 @@ export default function AppShell({
               <div className="border-t my-0.5" style={{ borderColor: 'var(--border)' }} />
 
               <form action={keluarAkun} onSubmit={handleLogoutCleanup}>
-                <button
-                  type="submit"
-                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer hover:opacity-80 transition-opacity"
-                  style={{ color: 'var(--danger)' }}
-                >
-                  <SignOut size={18} className="shrink-0" />
-                  <span>Keluar</span>
-                </button>
+                <LogoutSubmitButton variant="desktop" />
               </form>
             </div>
           )}
@@ -523,7 +591,8 @@ export default function AppShell({
             type="button"
             onClick={() => setProfileMenuOpen((prev) => !prev)}
             title={sidebarCollapsed ? `${akun.nama} (${labelSubProfil})` : undefined}
-            className="w-full flex items-center gap-2.5 p-1.5 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.98] overflow-hidden"
+            className={`w-full flex items-center gap-2.5 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.98] overflow-hidden ${sidebarCollapsed ? 'p-[5px]' : 'p-1.5'
+              }`}
             style={{
               backgroundColor: profileMenuOpen ? 'var(--primary-soft)' : 'var(--bg)',
               borderColor: profileMenuOpen ? 'var(--primary)' : 'var(--border)',
@@ -537,9 +606,8 @@ export default function AppShell({
             </div>
 
             <div
-              className={`min-w-0 transition-opacity duration-200 ${
-                sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-              }`}
+              className={`min-w-0 transition-opacity duration-200 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                }`}
             >
               <p className="text-xs font-semibold truncate">{akun.nama}</p>
               <p className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
@@ -552,9 +620,8 @@ export default function AppShell({
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 pb-24 md:pb-8 transition-[padding] duration-300 ${
-          sidebarCollapsed ? 'md:pl-[72px]' : 'md:pl-[232px]'
-        }`}
+        className={`flex-1 flex flex-col min-w-0 pb-24 md:pb-8 transition-[padding] duration-300 ${sidebarCollapsed ? 'md:pl-[72px]' : 'md:pl-[232px]'
+          }`}
       >
         {/* Topbar */}
         <header
@@ -947,14 +1014,7 @@ export default function AppShell({
             );
           })}
           <form action={keluarAkun} onSubmit={handleLogoutCleanup} className="flex justify-center">
-            <button
-              type="submit"
-              className="flex flex-col items-center gap-0.5 text-[11px] font-medium cursor-pointer"
-              style={{ color: 'var(--danger)' }}
-            >
-              <SignOut size={20} />
-              <span>Keluar</span>
-            </button>
+            <LogoutSubmitButton variant="mobile-tab" />
           </form>
         </nav>
       )}
@@ -1015,14 +1075,7 @@ export default function AppShell({
             <div className="flex items-center justify-between pt-3 border-t" style={{ borderColor: 'var(--border)' }}>
               <ThemeToggle />
               <form action={keluarAkun} onSubmit={handleLogoutCleanup}>
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-2 px-3 py-2 text-sm font-semibold cursor-pointer"
-                  style={{ color: 'var(--danger)' }}
-                >
-                  <SignOut size={18} />
-                  <span>Keluar</span>
-                </button>
+                <LogoutSubmitButton variant="mobile-drawer" />
               </form>
             </div>
           </div>

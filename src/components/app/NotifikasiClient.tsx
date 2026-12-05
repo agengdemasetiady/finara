@@ -1,8 +1,13 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Bell, Check, Checks, Warning } from '@phosphor-icons/react';
-import { tandaiNotifikasiDibaca, tandaiSemuaNotifikasiDibaca } from '@/lib/actions/notifikasi';
+import { Bell, Check, Checks, Trash, Warning } from '@phosphor-icons/react';
+import {
+  tandaiNotifikasiDibaca,
+  tandaiSemuaNotifikasiDibaca,
+  hapusNotifikasi,
+  hapusSemuaNotifikasiDibaca,
+} from '@/lib/actions/notifikasi';
 import { useToast } from '@/components/ui/ToastProvider';
 import { formatTanggal } from '@/lib/format';
 import type { Notifikasi } from '@/lib/types/database';
@@ -10,6 +15,8 @@ import type { Notifikasi } from '@/lib/types/database';
 export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
   const { showToast } = useToast();
   const [localItems, setLocalItems] = useState<Notifikasi[]>(items);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmClearRead, setConfirmClearRead] = useState(false);
 
   useEffect(() => {
     setLocalItems(items);
@@ -37,6 +44,7 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
   }, []);
 
   const unreadCount = localItems.filter((n) => !n.sudah_dibaca).length;
+  const readCount = localItems.length - unreadCount;
 
   function handleReadOne(notif: Notifikasi) {
     if (notif.sudah_dibaca) return;
@@ -71,14 +79,80 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
     });
   }
 
+  function handleDeleteOne(id: string) {
+    const snapshot = localItems;
+    setConfirmDeleteId(null);
+    setLocalItems((prev) => prev.filter((n) => n.id !== id));
+    window.dispatchEvent(new CustomEvent('finara:notif-deleted', { detail: { id } }));
+    showToast('Notifikasi dihapus.', 'success');
+
+    void hapusNotifikasi(id).then((res) => {
+      if (!res.ok) {
+        setLocalItems(snapshot);
+        showToast(res.message, 'error');
+      }
+    });
+  }
+
+  function handleClearAllRead() {
+    if (readCount === 0) return;
+    const snapshot = localItems;
+    setConfirmClearRead(false);
+    setLocalItems((prev) => prev.filter((n) => !n.sudah_dibaca));
+    window.dispatchEvent(new CustomEvent('finara:notif-cleared-read'));
+    showToast('Notifikasi yang sudah dibaca dibersihkan.', 'success');
+
+    void hapusSemuaNotifikasiDibaca().then((res) => {
+      if (!res.ok) {
+        setLocalItems(snapshot);
+        showToast(res.message, 'error');
+      }
+    });
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      {unreadCount > 0 && (
-        <div className="flex justify-end">
-          <button type="button" onClick={handleReadAll} className="fn-btn fn-btn-ghost text-xs py-2">
-            <Checks size={16} weight="bold" />
-            <span>Tandai semua dibaca ({unreadCount})</span>
-          </button>
+      {(unreadCount > 0 || readCount > 0) && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {unreadCount > 0 && (
+            <button type="button" onClick={handleReadAll} className="fn-btn fn-btn-ghost text-xs py-2">
+              <Checks size={16} weight="bold" />
+              <span>Tandai semua dibaca ({unreadCount})</span>
+            </button>
+          )}
+
+          {readCount > 0 && (
+            confirmClearRead ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleClearAllRead}
+                  className="px-3 py-2 rounded-full text-xs font-semibold text-white cursor-pointer active:scale-95 transition-transform"
+                  style={{ backgroundColor: 'var(--danger)' }}
+                >
+                  Ya, hapus ({readCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearRead(false)}
+                  className="px-3 py-2 rounded-full text-xs font-semibold border cursor-pointer active:scale-95 transition-transform"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearRead(true)}
+                className="fn-btn fn-btn-ghost text-xs py-2"
+                style={{ color: 'var(--danger)' }}
+              >
+                <Trash size={15} />
+                <span>Hapus yang sudah dibaca ({readCount})</span>
+              </button>
+            )
+          )}
         </div>
       )}
 
@@ -126,7 +200,7 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
                     </div>
                   </div>
 
-                  {!n.sudah_dibaca && (
+                  {!n.sudah_dibaca ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -134,10 +208,46 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
                         handleReadOne(n);
                       }}
                       aria-label="Tandai dibaca"
-                      className="p-2 rounded-full border shrink-0 cursor-pointer"
+                      className="p-2 rounded-full border shrink-0 cursor-pointer active:scale-95 transition-transform"
                       style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-strong)' }}
                     >
                       <Check size={16} weight="bold" style={{ color: 'var(--primary)' }} />
+                    </button>
+                  ) : confirmDeleteId === n.id ? (
+                    <div
+                      className="flex items-center gap-1.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteOne(n.id)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer active:scale-95 transition-transform"
+                        style={{ backgroundColor: 'var(--danger)' }}
+                      >
+                        Hapus
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer active:scale-95 transition-transform"
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteId(n.id);
+                      }}
+                      aria-label="Hapus notifikasi"
+                      title="Hapus notifikasi"
+                      className="p-2 rounded-xl border shrink-0 hover:opacity-80 active:scale-95 transition-all cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                    >
+                      <Trash size={15} />
                     </button>
                   )}
                 </li>

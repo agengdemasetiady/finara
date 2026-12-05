@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { getCurrentUserAkun } from '@/lib/supabase/server';
+import { bersihkanNotifikasiLama } from '@/lib/actions/notifikasi';
 import { NotifikasiClient } from '@/components/app/NotifikasiClient';
 import type { Notifikasi } from '@/lib/types/database';
 
@@ -32,6 +33,8 @@ async function NotifikasiDataSection() {
   const { supabase, user } = await getCurrentUserAkun();
   if (!user) redirect('/masuk');
 
+  await bersihkanNotifikasiLama();
+
   const { data: items } = await supabase
     .from('notifikasi')
     .select('*')
@@ -48,7 +51,7 @@ export default function NotifikasiPage() {
       <div>
         <h1 className="fn-display text-2xl sm:text-3xl font-semibold">Pusat Notifikasi</h1>
         <p className="text-sm mt-0.5" style={{ color: 'var(--muted)' }}>
-          Peringatan batas anggaran dan jadwal tagihan jatuh tempo.
+          Peringatan batas anggaran dan jadwal tagihan jatuh tempo. Notifikasi yang sudah dibaca otomatis dibersihkan setelah 60 hari.
         </p>
       </div>
 
