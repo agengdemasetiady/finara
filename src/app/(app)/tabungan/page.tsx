@@ -37,13 +37,15 @@ function TabunganSkeleton() {
   );
 }
 
-async function TabunganDataSection({ userId }: { userId: string }) {
-  const { supabase } = await getCurrentUserAkun();
+async function TabunganDataSection() {
+  const { supabase, user } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
+
   const [{ data: targetList }, { data: setoranList }] = await Promise.all([
     supabase
       .from('target_tabungan')
       .select('id, nama, target_jumlah, tanggal')
-      .eq('id_pengguna', userId),
+      .eq('id_pengguna', user.id),
     supabase
       .from('setoran_tabungan')
       .select('id, id_target, jumlah, tanggal')
@@ -71,10 +73,7 @@ async function TabunganDataSection({ userId }: { userId: string }) {
   return <TabunganClient targets={targets} />;
 }
 
-export default async function TabunganPage() {
-  const { user } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-
+export default function TabunganPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>
@@ -85,7 +84,7 @@ export default async function TabunganPage() {
       </div>
 
       <Suspense fallback={<TabunganSkeleton />}>
-        <TabunganDataSection userId={user.id} />
+        <TabunganDataSection />
       </Suspense>
     </div>
   );

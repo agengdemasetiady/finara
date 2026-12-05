@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { getCurrentUserAkun } from '@/lib/supabase/server';
@@ -9,10 +9,36 @@ export const metadata: Metadata = {
   title: 'Pengaturan',
 };
 
-export default async function PengaturanPage() {
+function PengaturanSkeleton() {
+  return (
+    <div className="flex flex-col gap-4 animate-pulse">
+      <div className="fn-card p-6 space-y-4">
+        <div className="h-4 w-32 rounded" style={{ backgroundColor: 'var(--border)' }} />
+        <div className="h-11 w-full rounded-xl" style={{ backgroundColor: 'var(--bg)' }} />
+        <div className="h-11 w-full rounded-xl" style={{ backgroundColor: 'var(--bg)' }} />
+      </div>
+      <div className="fn-card p-6 space-y-3">
+        <div className="h-4 w-36 rounded" style={{ backgroundColor: 'var(--border)' }} />
+        <div className="h-11 w-full rounded-xl" style={{ backgroundColor: 'var(--bg)' }} />
+      </div>
+    </div>
+  );
+}
+
+async function PengaturanDataSection() {
   const { user, akun } = await getCurrentUserAkun();
   if (!user || !akun) redirect('/masuk');
 
+  return (
+    <PengaturanClient
+      initialNama={akun.nama || ''}
+      email={akun.email}
+      initialProfil={(akun.profil as ProfilTipe) || 'kos'}
+    />
+  );
+}
+
+export default function PengaturanPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>
@@ -22,11 +48,9 @@ export default async function PengaturanPage() {
         </p>
       </div>
 
-      <PengaturanClient
-        initialNama={akun.nama || ''}
-        email={akun.email}
-        initialProfil={(akun.profil as ProfilTipe) || 'kos'}
-      />
+      <Suspense fallback={<PengaturanSkeleton />}>
+        <PengaturanDataSection />
+      </Suspense>
     </div>
   );
 }

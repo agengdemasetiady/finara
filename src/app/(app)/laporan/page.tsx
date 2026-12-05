@@ -25,17 +25,14 @@ function LaporanSummarySkeleton() {
 }
 
 async function LaporanSummarySection({
-  userId,
-  profil,
   bulan,
   tahun,
 }: {
-  userId: string;
-  profil: ProfilTipe | null;
   bulan: number;
   tahun: number;
 }) {
-  const { supabase } = await getCurrentUserAkun();
+  const { supabase, user, akun } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
 
   const startDate = `${tahun}-${String(bulan).padStart(2, '0')}-01`;
   const endDate =
@@ -44,11 +41,11 @@ async function LaporanSummarySection({
   const { data: trxList } = await supabase
     .from('transaksi')
     .select('jumlah, jenis')
-    .eq('id_pengguna', userId)
+    .eq('id_pengguna', user.id)
     .gte('tanggal', startDate)
     .lt('tanggal', endDate);
 
-  const ringkasan = hitungRingkasan(trxList || [], profil);
+  const ringkasan = hitungRingkasan(trxList || [], (akun?.profil as ProfilTipe | null) || null);
 
   return (
     <div className="fn-card p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -85,15 +82,11 @@ export default async function LaporanPage({
 }: {
   searchParams: Promise<{ bulan?: string; tahun?: string }>;
 }) {
-  const { user, akun } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-
   const resolvedParams = await searchParams;
   const now = new Date();
   const bulan = Math.min(12, Math.max(1, parseInt(resolvedParams.bulan || String(now.getMonth() + 1), 10)));
   const tahun = Math.min(2100, Math.max(2020, parseInt(resolvedParams.tahun || String(now.getFullYear()), 10)));
   const namaBulan = getNamaBulan(bulan);
-  const profil = (akun?.profil as ProfilTipe | null) || null;
 
   return (
     <div className="flex flex-col gap-5">
@@ -105,12 +98,7 @@ export default async function LaporanPage({
       </div>
 
       <Suspense key={`${bulan}-${tahun}`} fallback={<LaporanSummarySkeleton />}>
-        <LaporanSummarySection
-          userId={user.id}
-          profil={profil}
-          bulan={bulan}
-          tahun={tahun}
-        />
+        <LaporanSummarySection bulan={bulan} tahun={tahun} />
       </Suspense>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

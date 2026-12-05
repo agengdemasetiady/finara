@@ -38,31 +38,23 @@ function KategoriSkeleton() {
   );
 }
 
-async function KategoriDataSection({
-  userId,
-  profil,
-}: {
-  userId: string;
-  profil: string;
-}) {
-  const { supabase } = await getCurrentUserAkun();
+async function KategoriDataSection() {
+  const { supabase, user, akun } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
+
+  const profil = akun?.profil || 'kos';
 
   const { data: categories } = await supabase
     .from('kategori')
     .select('*')
-    .or(`and(is_bawaan.eq.true,profil_target.in.(semua,${profil})),id_pengguna.eq.${userId}`)
+    .or(`and(is_bawaan.eq.true,profil_target.in.(semua,${profil})),id_pengguna.eq.${user.id}`)
     .order('is_bawaan', { ascending: false })
     .order('nama', { ascending: true });
 
   return <KategoriClient categories={(categories as Kategori[]) || []} />;
 }
 
-export default async function KategoriPage() {
-  const { user, akun } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-
-  const profil = akun?.profil || 'kos';
-
+export default function KategoriPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>
@@ -73,7 +65,7 @@ export default async function KategoriPage() {
       </div>
 
       <Suspense fallback={<KategoriSkeleton />}>
-        <KategoriDataSection userId={user.id} profil={profil} />
+        <KategoriDataSection />
       </Suspense>
     </div>
   );

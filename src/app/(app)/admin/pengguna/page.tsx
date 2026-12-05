@@ -26,7 +26,9 @@ function AdminPenggunaSkeleton() {
 }
 
 async function AdminPenggunaDataSection() {
-  const { supabase } = await getCurrentUserAkun();
+  const { supabase, user, akun } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
+  if (akun?.peran !== 'admin') redirect('/dashboard');
 
   const { data: users } = await supabase
     .from('akun')
@@ -36,11 +38,7 @@ async function AdminPenggunaDataSection() {
   return <AdminPenggunaClient users={(users as Akun[]) || []} />;
 }
 
-export default async function AdminPenggunaPage() {
-  const { user, akun } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-  if (akun?.peran !== 'admin') redirect('/dashboard');
-
+export default function AdminPenggunaPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>

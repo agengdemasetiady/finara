@@ -36,13 +36,14 @@ function TagihanSkeleton() {
   );
 }
 
-async function TagihanDataSection({ userId }: { userId: string }) {
-  const { supabase } = await getCurrentUserAkun();
+async function TagihanDataSection() {
+  const { supabase, user } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
 
   const { data: tagihanList } = await supabase
     .from('pengingat_tagihan')
     .select('id, nama, jumlah, tanggal_jatuh_tempo, berulang, aktif')
-    .eq('id_pengguna', userId)
+    .eq('id_pengguna', user.id)
     .order('tanggal_jatuh_tempo', { ascending: true });
 
   const todayISO = getTodayISO();
@@ -59,10 +60,7 @@ async function TagihanDataSection({ userId }: { userId: string }) {
   return <TagihanClient items={items} />;
 }
 
-export default async function TagihanPage() {
-  const { user } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-
+export default function TagihanPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>
@@ -73,7 +71,7 @@ export default async function TagihanPage() {
       </div>
 
       <Suspense fallback={<TagihanSkeleton />}>
-        <TagihanDataSection userId={user.id} />
+        <TagihanDataSection />
       </Suspense>
     </div>
   );

@@ -13,7 +13,6 @@ export const metadata: Metadata = {
 function AnggaranSkeleton() {
   return (
     <div className="flex flex-col gap-4 animate-pulse">
-      {/* Bar Ringkasan & Tombol Tambah Anggaran */}
       <div className="fn-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-2">
           <div className="h-3.5 w-32 rounded" style={{ backgroundColor: 'var(--border)' }} />
@@ -22,7 +21,6 @@ function AnggaranSkeleton() {
         <div className="h-10 w-36 rounded-full" style={{ backgroundColor: 'var(--primary-soft)' }} />
       </div>
 
-      {/* Grid Kartu Anggaran per Kategori */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {Array.from({ length: 4 }).map((_, i) => (
           <div key={i} className="fn-card p-5 flex flex-col gap-3.5">
@@ -52,18 +50,17 @@ function AnggaranSkeleton() {
 }
 
 async function AnggaranDataSection({
-  userId,
-  profil,
   bulan,
   tahun,
 }: {
-  userId: string;
-  profil: string;
   bulan: number;
   tahun: number;
 }) {
-  const { supabase } = await getCurrentUserAkun();
+  const { supabase, user, akun } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
+  if (akun?.peran === 'admin') redirect('/admin');
 
+  const profil = akun?.profil || 'kos';
   const startDate = `${tahun}-${String(bulan).padStart(2, '0')}-01`;
   const endDate =
     bulan === 12 ? `${tahun + 1}-01-01` : `${tahun}-${String(bulan + 1).padStart(2, '0')}-01`;
@@ -72,13 +69,13 @@ async function AnggaranDataSection({
     supabase
       .from('anggaran')
       .select('id, id_kategori, batas_jumlah')
-      .eq('id_pengguna', userId)
+      .eq('id_pengguna', user.id)
       .eq('bulan', bulan)
       .eq('tahun', tahun),
     supabase
       .from('transaksi')
       .select('id_kategori, jumlah, jenis')
-      .eq('id_pengguna', userId)
+      .eq('id_pengguna', user.id)
       .eq('jenis', 'PENGELUARAN')
       .gte('tanggal', startDate)
       .lt('tanggal', endDate),
@@ -86,7 +83,7 @@ async function AnggaranDataSection({
       .from('kategori')
       .select('id, nama, jenis, ikon, warna')
       .eq('jenis', 'PENGELUARAN')
-      .or(`and(is_bawaan.eq.true,profil_target.in.(semua,${profil})),id_pengguna.eq.${userId}`)
+      .or(`and(is_bawaan.eq.true,profil_target.in.(semua,${profil})),id_pengguna.eq.${user.id}`)
       .order('nama', { ascending: true }),
   ]);
 
@@ -122,15 +119,10 @@ export default async function AnggaranPage({
 }: {
   searchParams: Promise<{ bulan?: string; tahun?: string }>;
 }) {
-  const { user, akun } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-  if (akun?.peran === 'admin') redirect('/admin');
-
   const resolvedParams = await searchParams;
   const now = new Date();
   const bulan = Math.min(12, Math.max(1, parseInt(resolvedParams.bulan || String(now.getMonth() + 1), 10)));
   const tahun = Math.min(2100, Math.max(2020, parseInt(resolvedParams.tahun || String(now.getFullYear()), 10)));
-  const profil = akun?.profil || 'kos';
 
   return (
     <div className="flex flex-col gap-5">
@@ -142,12 +134,7 @@ export default async function AnggaranPage({
       </div>
 
       <Suspense key={`${bulan}-${tahun}`} fallback={<AnggaranSkeleton />}>
-        <AnggaranDataSection
-          userId={user.id}
-          profil={profil}
-          bulan={bulan}
-          tahun={tahun}
-        />
+        <AnggaranDataSection bulan={bulan} tahun={tahun} />
       </Suspense>
     </div>
   );

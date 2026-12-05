@@ -32,7 +32,6 @@ export const metadata: Metadata = {
   title: 'Beranda',
 };
 
-// Shared cached fetcher agar 5 kartu di bawah tetap hanya menembak Supabase 1x
 const getDashboardCoreData = cache(async (userId: string, bulan: number, tahun: number) => {
   const { supabase } = await getCurrentUserAkun();
 
@@ -99,6 +98,17 @@ const getDashboardTagihanData = cache(async (userId: string) => {
 
 /* ==================== SKELETON KECIL PER BAGIAN DATA ==================== */
 
+function GreetingSkeleton({ subtitle }: { subtitle: string }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="h-8 w-56 rounded-xl animate-pulse" style={{ backgroundColor: 'var(--border)' }} />
+      <p className="text-sm" style={{ color: 'var(--muted)' }}>
+        {subtitle}
+      </p>
+    </div>
+  );
+}
+
 function SaldoSkeleton() {
   return (
     <div className="fn-card p-5 sm:p-6 md:col-span-3 flex flex-col justify-between gap-4 animate-pulse">
@@ -160,16 +170,24 @@ function TrendChartSkeleton() {
 
 /* ==================== ASYNC DATA SECTIONS ==================== */
 
-async function EmptyBannerSection({
-  userId,
-  bulan,
-  tahun,
-}: {
-  userId: string;
-  bulan: number;
-  tahun: number;
-}) {
-  const { trxBulanIni } = await getDashboardCoreData(userId, bulan, tahun);
+async function GreetingSection({ bulan, tahun }: { bulan: number; tahun: number }) {
+  const { user, akun } = await getCurrentUserAkun();
+  if (!user || !akun) redirect('/masuk');
+  if (akun.peran === 'admin') redirect('/admin');
+
+  return (
+    <DashboardGreeting
+      nama={akun.nama || 'Teman Finara'}
+      subtitle={`Ringkasan keuangan ${getNamaBulan(bulan)} ${tahun}`}
+    />
+  );
+}
+
+async function EmptyBannerSection({ bulan, tahun }: { bulan: number; tahun: number }) {
+  const { user } = await getCurrentUserAkun();
+  if (!user) return null;
+
+  const { trxBulanIni } = await getDashboardCoreData(user.id, bulan, tahun);
   if (trxBulanIni.length > 0) return null;
 
   return (
@@ -193,18 +211,12 @@ async function EmptyBannerSection({
   );
 }
 
-async function SaldoSection({
-  userId,
-  profil,
-  bulan,
-  tahun,
-}: {
-  userId: string;
-  profil: ProfilTipe | null;
-  bulan: number;
-  tahun: number;
-}) {
-  const { trxBulanIni } = await getDashboardCoreData(userId, bulan, tahun);
+async function SaldoSection({ bulan, tahun }: { bulan: number; tahun: number }) {
+  const { user, akun } = await getCurrentUserAkun();
+  if (!user) return null;
+
+  const profil = (akun?.profil as ProfilTipe | null) || null;
+  const { trxBulanIni } = await getDashboardCoreData(user.id, bulan, tahun);
   const ringkasan = hitungRingkasan(trxBulanIni, profil);
 
   return (
@@ -219,16 +231,11 @@ async function SaldoSection({
   );
 }
 
-async function SevenDayDataSection({
-  userId,
-  bulan,
-  tahun,
-}: {
-  userId: string;
-  bulan: number;
-  tahun: number;
-}) {
-  const { allTrx } = await getDashboardCoreData(userId, bulan, tahun);
+async function SevenDayDataSection({ bulan, tahun }: { bulan: number; tahun: number }) {
+  const { user } = await getCurrentUserAkun();
+  if (!user) return null;
+
+  const { allTrx } = await getDashboardCoreData(user.id, bulan, tahun);
   const data7Hari = hitungPengeluaran7Hari(allTrx, getTodayISO(), 'PENGELUARAN');
   const total7Hari = data7Hari.reduce((s, d) => s + d.total, 0);
 
@@ -242,16 +249,11 @@ async function SevenDayDataSection({
   );
 }
 
-async function KategoriBreakdownSection({
-  userId,
-  bulan,
-  tahun,
-}: {
-  userId: string;
-  bulan: number;
-  tahun: number;
-}) {
-  const { trxBulanIni, kats } = await getDashboardCoreData(userId, bulan, tahun);
+async function KategoriBreakdownSection({ bulan, tahun }: { bulan: number; tahun: number }) {
+  const { user } = await getCurrentUserAkun();
+  if (!user) return null;
+
+  const { trxBulanIni, kats } = await getDashboardCoreData(user.id, bulan, tahun);
   const breakdown = hitungPengeluaranPerKategori(trxBulanIni, kats);
 
   if (breakdown.length === 0) {
@@ -290,16 +292,11 @@ async function KategoriBreakdownSection({
   );
 }
 
-async function AnggaranSection({
-  userId,
-  bulan,
-  tahun,
-}: {
-  userId: string;
-  bulan: number;
-  tahun: number;
-}) {
-  const { trxBulanIni, kats, anggaranList } = await getDashboardCoreData(userId, bulan, tahun);
+async function AnggaranSection({ bulan, tahun }: { bulan: number; tahun: number }) {
+  const { user } = await getCurrentUserAkun();
+  if (!user) return null;
+
+  const { trxBulanIni, kats, anggaranList } = await getDashboardCoreData(user.id, bulan, tahun);
   const katMap = new Map(kats.map((k) => [k.id, k]));
 
   const anggaranItems = anggaranList.map((a) => {
@@ -360,20 +357,14 @@ async function AnggaranSection({
   );
 }
 
-async function InsightDataSection({
-  userId,
-  profil,
-  bulan,
-  tahun,
-}: {
-  userId: string;
-  profil: ProfilTipe | null;
-  bulan: number;
-  tahun: number;
-}) {
+async function InsightDataSection({ bulan, tahun }: { bulan: number; tahun: number }) {
+  const { user, akun } = await getCurrentUserAkun();
+  if (!user) return null;
+
+  const profil = (akun?.profil as ProfilTipe | null) || null;
   const [{ trxBulanIni, trxBulanLalu, kats, anggaranList }, tagihanItems] = await Promise.all([
-    getDashboardCoreData(userId, bulan, tahun),
-    getDashboardTagihanData(userId),
+    getDashboardCoreData(user.id, bulan, tahun),
+    getDashboardTagihanData(user.id),
   ]);
 
   const ringkasan = hitungRingkasan(trxBulanIni, profil);
@@ -417,13 +408,15 @@ async function InsightDataSection({
   return <p className="text-sm mt-1.5 leading-relaxed">{insight.ringkas}</p>;
 }
 
-async function TabunganSection({ userId }: { userId: string }) {
-  const { supabase } = await getCurrentUserAkun();
+async function TabunganSection() {
+  const { supabase, user } = await getCurrentUserAkun();
+  if (!user) return null;
+
   const [{ data: targetList }, { data: setoranList }] = await Promise.all([
     supabase
       .from('target_tabungan')
       .select('id, nama, target_jumlah, tanggal')
-      .eq('id_pengguna', userId)
+      .eq('id_pengguna', user.id)
       .limit(1),
     supabase.from('setoran_tabungan').select('id, id_target, jumlah, tanggal'),
   ]);
@@ -475,8 +468,11 @@ async function TabunganSection({ userId }: { userId: string }) {
   );
 }
 
-async function TagihanSection({ userId }: { userId: string }) {
-  const tagihanItems = await getDashboardTagihanData(userId);
+async function TagihanSection() {
+  const { user } = await getCurrentUserAkun();
+  if (!user) return null;
+
+  const tagihanItems = await getDashboardTagihanData(user.id);
 
   if (tagihanItems.length === 0) {
     return (
@@ -523,51 +519,41 @@ async function TagihanSection({ userId }: { userId: string }) {
   );
 }
 
-async function TrendSection({
-  userId,
-  bulan,
-  tahun,
-}: {
-  userId: string;
-  bulan: number;
-  tahun: number;
-}) {
-  const { allTrx } = await getDashboardCoreData(userId, bulan, tahun);
+async function TrendSection({ bulan, tahun }: { bulan: number; tahun: number }) {
+  const { user } = await getCurrentUserAkun();
+  if (!user) return null;
+
+  const { allTrx } = await getDashboardCoreData(user.id, bulan, tahun);
   const tren6Bulan = hitungTrenBulanan(allTrx, bulan, tahun, 6);
   return <MonthlyTrendChart data={tren6Bulan} />;
 }
 
-/* ==================== HALAMAN UTAMA (SHELL LANGSUNG TAMPIL) ==================== */
+/* ==================== HALAMAN UTAMA (SHELL LANGSUNG TAMPIL DI 0MS) ==================== */
 
 export default async function DashboardPage({
   searchParams,
 }: {
   searchParams: Promise<{ bulan?: string; tahun?: string }>;
 }) {
-  const { user, akun } = await getCurrentUserAkun();
-  if (!user || !akun) redirect('/masuk');
-  if (akun.peran === 'admin') redirect('/admin');
-
   const resolvedParams = await searchParams;
   const now = new Date();
   const bulan = Math.min(12, Math.max(1, parseInt(resolvedParams.bulan || String(now.getMonth() + 1), 10)));
   const tahun = Math.min(2100, Math.max(2020, parseInt(resolvedParams.tahun || String(now.getFullYear()), 10)));
-  const profil = (akun.profil as ProfilTipe | null) || null;
+  const subtitle = `Ringkasan keuangan ${getNamaBulan(bulan)} ${tahun}`;
 
   return (
     <div className="flex flex-col gap-5">
-      <DashboardGreeting
-        nama={akun.nama || 'Teman Finara'}
-        subtitle={`Ringkasan keuangan ${getNamaBulan(bulan)} ${tahun}`}
-      />
+      <Suspense fallback={<GreetingSkeleton subtitle={subtitle} />}>
+        <GreetingSection bulan={bulan} tahun={tahun} />
+      </Suspense>
 
-      <Suspense fallback={null}>
-        <EmptyBannerSection userId={user.id} bulan={bulan} tahun={tahun} />
+      <Suspense key={`empty-${bulan}-${tahun}`} fallback={null}>
+        <EmptyBannerSection bulan={bulan} tahun={tahun} />
       </Suspense>
 
       <div className="grid grid-cols-1 md:grid-cols-6 gap-4">
-        <Suspense fallback={<SaldoSkeleton />}>
-          <SaldoSection userId={user.id} profil={profil} bulan={bulan} tahun={tahun} />
+        <Suspense key={`saldo-${bulan}-${tahun}`} fallback={<SaldoSkeleton />}>
+          <SaldoSection bulan={bulan} tahun={tahun} />
         </Suspense>
 
         <section
@@ -585,8 +571,8 @@ export default async function DashboardPage({
             </div>
           </div>
 
-          <Suspense fallback={<SevenDayDataSkeleton />}>
-            <SevenDayDataSection userId={user.id} bulan={bulan} tahun={tahun} />
+          <Suspense key={`7hari-${bulan}-${tahun}`} fallback={<SevenDayDataSkeleton />}>
+            <SevenDayDataSection bulan={bulan} tahun={tahun} />
           </Suspense>
         </section>
 
@@ -603,8 +589,8 @@ export default async function DashboardPage({
             </Link>
           </div>
 
-          <Suspense fallback={<ListRowsSkeleton rows={4} />}>
-            <KategoriBreakdownSection userId={user.id} bulan={bulan} tahun={tahun} />
+          <Suspense key={`kat-${bulan}-${tahun}`} fallback={<ListRowsSkeleton rows={4} />}>
+            <KategoriBreakdownSection bulan={bulan} tahun={tahun} />
           </Suspense>
         </section>
 
@@ -621,8 +607,8 @@ export default async function DashboardPage({
             </Link>
           </div>
 
-          <Suspense fallback={<ListRowsSkeleton rows={3} />}>
-            <AnggaranSection userId={user.id} bulan={bulan} tahun={tahun} />
+          <Suspense key={`ang-${bulan}-${tahun}`} fallback={<ListRowsSkeleton rows={3} />}>
+            <AnggaranSection bulan={bulan} tahun={tahun} />
           </Suspense>
         </section>
 
@@ -642,8 +628,8 @@ export default async function DashboardPage({
               <h2 id="card-insight-title" className="fn-display text-base font-semibold">
                 Insight otomatis
               </h2>
-              <Suspense fallback={<TextLinesSkeleton />}>
-                <InsightDataSection userId={user.id} profil={profil} bulan={bulan} tahun={tahun} />
+              <Suspense key={`insight-${bulan}-${tahun}`} fallback={<TextLinesSkeleton />}>
+                <InsightDataSection bulan={bulan} tahun={tahun} />
               </Suspense>
             </div>
           </div>
@@ -667,7 +653,7 @@ export default async function DashboardPage({
           </div>
 
           <Suspense fallback={<TextLinesSkeleton />}>
-            <TabunganSection userId={user.id} />
+            <TabunganSection />
           </Suspense>
         </section>
 
@@ -685,7 +671,7 @@ export default async function DashboardPage({
           </div>
 
           <Suspense fallback={<ListRowsSkeleton rows={2} />}>
-            <TagihanSection userId={user.id} />
+            <TagihanSection />
           </Suspense>
         </section>
 
@@ -700,8 +686,8 @@ export default async function DashboardPage({
               </p>
             </div>
           </div>
-          <Suspense fallback={<TrendChartSkeleton />}>
-            <TrendSection userId={user.id} bulan={bulan} tahun={tahun} />
+          <Suspense key={`tren-${bulan}-${tahun}`} fallback={<TrendChartSkeleton />}>
+            <TrendSection bulan={bulan} tahun={tahun} />
           </Suspense>
         </section>
       </div>

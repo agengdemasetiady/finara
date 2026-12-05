@@ -49,18 +49,17 @@ function InsightSkeleton() {
 }
 
 async function InsightDataSection({
-  userId,
-  profil,
   bulan,
   tahun,
 }: {
-  userId: string;
-  profil: ProfilTipe | null;
   bulan: number;
   tahun: number;
 }) {
-  const { supabase } = await getCurrentUserAkun();
+  const { supabase, user, akun } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
+  if (akun?.peran === 'admin') redirect('/admin');
 
+  const profil = (akun?.profil as ProfilTipe | null) || null;
   const startCurrent = `${tahun}-${String(bulan).padStart(2, '0')}-01`;
   const endCurrent =
     bulan === 12 ? `${tahun + 1}-01-01` : `${tahun}-${String(bulan + 1).padStart(2, '0')}-01`;
@@ -71,23 +70,23 @@ async function InsightDataSection({
       supabase
         .from('transaksi')
         .select('jumlah, jenis, tanggal, id_kategori')
-        .eq('id_pengguna', userId)
+        .eq('id_pengguna', user.id)
         .gte('tanggal', startPrev)
         .lt('tanggal', endCurrent),
       supabase
         .from('kategori')
         .select('id, nama, ikon, warna')
-        .or(`is_bawaan.eq.true,id_pengguna.eq.${userId}`),
+        .or(`is_bawaan.eq.true,id_pengguna.eq.${user.id}`),
       supabase
         .from('anggaran')
         .select('id_kategori, batas_jumlah')
-        .eq('id_pengguna', userId)
+        .eq('id_pengguna', user.id)
         .eq('bulan', bulan)
         .eq('tahun', tahun),
       supabase
         .from('pengingat_tagihan')
         .select('nama, tanggal_jatuh_tempo')
-        .eq('id_pengguna', userId)
+        .eq('id_pengguna', user.id)
         .eq('aktif', true)
         .order('tanggal_jatuh_tempo', { ascending: true })
         .limit(1),
@@ -200,15 +199,10 @@ export default async function InsightPage({
 }: {
   searchParams: Promise<{ bulan?: string; tahun?: string }>;
 }) {
-  const { user, akun } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-  if (akun?.peran === 'admin') redirect('/admin');
-
   const resolvedParams = await searchParams;
   const now = new Date();
   const bulan = Math.min(12, Math.max(1, parseInt(resolvedParams.bulan || String(now.getMonth() + 1), 10)));
   const tahun = Math.min(2100, Math.max(2020, parseInt(resolvedParams.tahun || String(now.getFullYear()), 10)));
-  const profil = (akun?.profil as ProfilTipe | null) || null;
 
   return (
     <div className="flex flex-col gap-5">
@@ -220,12 +214,7 @@ export default async function InsightPage({
       </div>
 
       <Suspense key={`${bulan}-${tahun}`} fallback={<InsightSkeleton />}>
-        <InsightDataSection
-          userId={user.id}
-          profil={profil}
-          bulan={bulan}
-          tahun={tahun}
-        />
+        <InsightDataSection bulan={bulan} tahun={tahun} />
       </Suspense>
     </div>
   );

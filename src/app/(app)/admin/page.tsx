@@ -24,7 +24,13 @@ function AdminStatsSkeleton() {
 }
 
 async function AdminStatsSection() {
-  const { supabase } = await getCurrentUserAkun();
+  const { supabase, user, akun } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
+
+  if (!akun || akun.peran !== 'admin' || !akun.aktif) {
+    redirect('/dashboard');
+  }
+
   const { data: statsRaw } = await supabase.rpc('statistik_sistem');
   const stats = (statsRaw as StatistikSistem | null) || {
     pengguna_per_profil: {},
@@ -76,14 +82,7 @@ async function AdminStatsSection() {
   );
 }
 
-export default async function AdminOverviewPage() {
-  const { user, akun } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-
-  if (!akun || akun.peran !== 'admin' || !akun.aktif) {
-    redirect('/dashboard');
-  }
-
+export default function AdminOverviewPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>

@@ -28,23 +28,21 @@ function NotifikasiSkeleton() {
   );
 }
 
-async function NotifikasiDataSection({ userId }: { userId: string }) {
-  const { supabase } = await getCurrentUserAkun();
+async function NotifikasiDataSection() {
+  const { supabase, user } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
 
   const { data: items } = await supabase
     .from('notifikasi')
     .select('*')
-    .eq('id_pengguna', userId)
+    .eq('id_pengguna', user.id)
     .order('dibuat_pada', { ascending: false })
     .limit(50);
 
   return <NotifikasiClient items={(items as Notifikasi[]) || []} />;
 }
 
-export default async function NotifikasiPage() {
-  const { user } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-
+export default function NotifikasiPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>
@@ -55,7 +53,7 @@ export default async function NotifikasiPage() {
       </div>
 
       <Suspense fallback={<NotifikasiSkeleton />}>
-        <NotifikasiDataSection userId={user.id} />
+        <NotifikasiDataSection />
       </Suspense>
     </div>
   );

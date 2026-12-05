@@ -35,7 +35,9 @@ function AdminKategoriSkeleton() {
 }
 
 async function AdminKategoriDataSection() {
-  const { supabase } = await getCurrentUserAkun();
+  const { supabase, user, akun } = await getCurrentUserAkun();
+  if (!user) redirect('/masuk');
+  if (akun?.peran !== 'admin') redirect('/dashboard');
 
   const { data: categories } = await supabase
     .from('kategori')
@@ -47,11 +49,7 @@ async function AdminKategoriDataSection() {
   return <AdminKategoriClient categories={(categories as Kategori[]) || []} />;
 }
 
-export default async function AdminKategoriPage() {
-  const { user, akun } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-  if (akun?.peran !== 'admin') redirect('/dashboard');
-
+export default function AdminKategoriPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>
