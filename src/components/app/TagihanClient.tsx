@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useOptimistic, useState, useTransition } from 'react';
 import { Plus, Trash, ArrowsClockwise } from '@phosphor-icons/react';
 import { buatTagihan, hapusTagihan, toggleStatusTagihan } from '@/lib/actions/tagihan';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -16,29 +16,35 @@ export interface TagihanViewItem {
   selisihHari: number;
 }
 
-const TOGGLE_COOLDOWN_MS = 1000;
+type OptimisticAction =
+  | { type: 'toggle'; id: string; aktif: boolean }
+  | { type: 'delete'; id: string };
 
 export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
   const { showToast } = useToast();
-  const [localItems, setLocalItems] = useState<TagihanViewItem[]>(items);
-  const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
+  const [, startTransition] = useTransition();
+
+  const [optimisticItems, applyOptimistic] = useOptimistic(
+    items,
+    (state: TagihanViewItem[], action: OptimisticAction) => {
+      if (action.type === 'toggle') {
+        return state.map((item) =>
+          item.id === action.id ? { ...item, aktif: action.aktif } : item
+        );
+      }
+      return state.filter((item) => item.id !== action.id);
+    }
+  );
+
+  const [pendingToggleIds, setPendingToggleIds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
-
-  const toggleLockRef = useRef<Record<string, boolean>>({});
-  const deleteLockRef = useRef<Record<string, boolean>>({});
 
   const [nama, setNama] = useState('');
   const [jumlahDigits, setJumlahDigits] = useState('');
   const [jatuhTempo, setJatuhTempo] = useState('');
   const [berulang, setBerulang] = useState(true);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (Object.keys(toggleLockRef.current).length > 0) return;
-    if (Object.keys(deleteLockRef.current).length > 0) return;
-    setLocalItems(items);
-  }, [items]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -74,77 +80,55 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
     showToast(res.message, 'success');
   }
 
-  async function handleToggle(id: string, targetAktif: boolean) {
-    if (toggleLockRef.current[id]) return;
+  function handleToggle(id: string, targetAktif: boolean) {
+    if (pendingToggleIds[id]) return;
 
-    toggleLockRef.current[id] = true;
-    const prevAktif = !targetAktif;
+    setPendingToggleIds((prev) => ({ ...prev, [id]: true }));
 
-    setTogglingIds((prev) => ({ ...prev, [id]: true }));
-    setLocalItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, aktif: targetAktif } : item))
-    );
+    startTransition(async () => {
+      applyOptimistic({ type: 'toggle', id, aktif: targetAktif });
+      const res = await toggleStatusTagihan(id, targetAktif);
 
-    const res = await toggleStatusTagihan(id, targetAktif);
-
-    if (!res.ok) {
-      delete toggleLockRef.current[id];
-      setTogglingIds((prev) => {
+      setPendingToggleIds((prev) => {
         const next = { ...prev };
         delete next[id];
         return next;
       });
-      setLocalItems((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, aktif: prevAktif } : item))
-      );
-      showToast(res.message, 'error');
-      return;
-    }
 
-    showToast(res.message, 'success');
+      if (!res.ok) {
+        showToast(res.message, 'error');
+        return;
+      }
 
-    window.setTimeout(() => {
-      delete toggleLockRef.current[id];
-      setTogglingIds((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }, TOGGLE_COOLDOWN_MS);
+      showToast(res.message, 'success');
+    });
   }
 
-  async function handleDelete(id: string) {
-    if (deleteLockRef.current[id]) return;
+  function handleDelete(id: string) {
+    if (removingIds[id]) return;
 
-    deleteLockRef.current[id] = true;
-    const snapshot = localItems;
     setConfirmDeleteId(null);
     setRemovingIds((prev) => ({ ...prev, [id]: true }));
 
     window.setTimeout(() => {
-      setLocalItems((prev) => prev.filter((item) => item.id !== id));
-      setRemovingIds((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
+      startTransition(async () => {
+        applyOptimistic({ type: 'delete', id });
+        const res = await hapusTagihan(id);
+
+        setRemovingIds((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+
+        if (!res.ok) {
+          showToast(res.message, 'error');
+          return;
+        }
+
+        showToast(res.message, 'success');
       });
-    }, 180);
-
-    const res = await hapusTagihan(id);
-    delete deleteLockRef.current[id];
-
-    if (!res.ok) {
-      setRemovingIds((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setLocalItems(snapshot);
-      showToast(res.message, 'error');
-      return;
-    }
-
-    showToast(res.message, 'success');
+    }, 160);
   }
 
   return (
@@ -213,7 +197,7 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       </form>
 
       {/* Daftar Tagihan */}
-      {localItems.length === 0 ? (
+      {optimisticItems.length === 0 ? (
         <div className="fn-card p-8 text-center">
           <p className="fn-display text-lg font-semibold">Belum ada pengingat tagihan</p>
           <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
@@ -223,8 +207,8 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       ) : (
         <div className="fn-card overflow-hidden">
           <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-            {localItems.map((t) => {
-              const isToggling = Boolean(togglingIds[t.id]);
+            {optimisticItems.map((t) => {
+              const isToggling = Boolean(pendingToggleIds[t.id]);
               const isRemoving = Boolean(removingIds[t.id]);
               return (
                 <li
