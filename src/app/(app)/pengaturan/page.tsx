@@ -1,8 +1,13 @@
 import React from 'react';
+import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { getCurrentUserAkun } from '@/lib/supabase/server';
 import { PengaturanClient } from '@/components/app/PengaturanClient';
 import type { ProfilTipe } from '@/lib/types/database';
+
+export const metadata: Metadata = {
+  title: 'Pengaturan',
+};
 
 export default async function PengaturanPage() {
   const { user, akun } = await getCurrentUserAkun();

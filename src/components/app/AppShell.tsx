@@ -257,17 +257,6 @@ export default function AppShell({
   }, [profileMenuOpen, notifPopupOpen]);
 
   const currentPath = pendingPath || pathname;
-  const isNavigating = Boolean(pendingPath && pendingPath !== pathname);
-  const [showNavBar, setShowNavBar] = useState(false);
-
-  useEffect(() => {
-    if (!isNavigating) {
-      setShowNavBar(false);
-      return;
-    }
-    const timer = setTimeout(() => setShowNavBar(true), 200);
-    return () => clearTimeout(timer);
-  }, [isNavigating]);
 
   function startNav(href: string) {
     if (href in PAGE_TITLES && href !== pathname) {
@@ -339,8 +328,9 @@ export default function AppShell({
       {/* Desktop Sidebar */}
       <aside
         aria-label="Navigasi aplikasi"
-        className={`hidden md:flex flex-col fixed inset-y-0 left-0 z-40 border-r transition-[width] duration-300 ${sidebarCollapsed ? 'w-[72px]' : 'w-[232px]'
-          }`}
+        className={`hidden md:flex flex-col fixed inset-y-0 left-0 z-40 border-r transition-[width] duration-300 ${
+          sidebarCollapsed ? 'w-[72px]' : 'w-[232px]'
+        }`}
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
       >
         <div className="p-3.5 flex flex-col gap-4 overflow-y-auto overflow-x-hidden flex-1">
@@ -364,7 +354,7 @@ export default function AppShell({
             <div className="h-9 flex items-center justify-between pl-3 pr-0.5">
               <Link
                 href={isAdmin ? '/admin' : '/dashboard'}
-                prefetch={false}
+                prefetch={true}
                 onClick={() => startNav(isAdmin ? '/admin' : '/dashboard')}
                 className="fn-display text-2xl font-bold inline-flex items-baseline whitespace-nowrap"
               >
@@ -397,7 +387,7 @@ export default function AppShell({
                 <Link
                   key={item.href}
                   href={item.href}
-                  prefetch={false}
+                  prefetch={true}
                   title={sidebarCollapsed ? item.label : undefined}
                   aria-label={item.label}
                   onClick={() => startNav(item.href)}
@@ -410,8 +400,9 @@ export default function AppShell({
                 >
                   <Icon size={20} weight={active ? 'fill' : 'regular'} className="shrink-0" />
                   <span
-                    className={`transition-opacity duration-200 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                      }`}
+                    className={`transition-opacity duration-200 ${
+                      sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                    }`}
                   >
                     {item.label}
                   </span>
@@ -425,7 +416,7 @@ export default function AppShell({
 
                 <Link
                   href="/notifikasi"
-                  prefetch={false}
+                  prefetch={true}
                   title={
                     sidebarCollapsed
                       ? liveUnreadCount > 0
@@ -452,8 +443,9 @@ export default function AppShell({
                     )}
                   </span>
                   <span
-                    className={`transition-opacity duration-200 flex items-center gap-2 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                      }`}
+                    className={`transition-opacity duration-200 flex items-center gap-2 ${
+                      sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                    }`}
                   >
                     <span>Notifikasi</span>
                     {liveUnreadCount > 0 && (
@@ -492,7 +484,7 @@ export default function AppShell({
               {!isAdmin && (
                 <Link
                   href="/pengaturan"
-                  prefetch={false}
+                  prefetch={true}
                   onClick={() => {
                     startNav('/pengaturan');
                     setProfileMenuOpen(false);
@@ -545,8 +537,9 @@ export default function AppShell({
             </div>
 
             <div
-              className={`min-w-0 transition-opacity duration-200 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                }`}
+              className={`min-w-0 transition-opacity duration-200 ${
+                sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+              }`}
             >
               <p className="text-xs font-semibold truncate">{akun.nama}</p>
               <p className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
@@ -559,8 +552,9 @@ export default function AppShell({
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 pb-24 md:pb-8 transition-[padding] duration-300 ${sidebarCollapsed ? 'md:pl-[72px]' : 'md:pl-[232px]'
-          }`}
+        className={`flex-1 flex flex-col min-w-0 pb-24 md:pb-8 transition-[padding] duration-300 ${
+          sidebarCollapsed ? 'md:pl-[72px]' : 'md:pl-[232px]'
+        }`}
       >
         {/* Topbar */}
         <header
@@ -574,7 +568,7 @@ export default function AppShell({
           <div className="flex items-center gap-2 shrink-0">
             <Link
               href={isAdmin ? '/admin' : '/dashboard'}
-              prefetch={false}
+              prefetch={true}
               onClick={() => startNav(isAdmin ? '/admin' : '/dashboard')}
               className="md:hidden fn-display text-xl font-bold inline-flex items-baseline"
             >
@@ -710,7 +704,7 @@ export default function AppShell({
                       >
                         <Link
                           href="/notifikasi"
-                          prefetch={false}
+                          prefetch={true}
                           onClick={() => {
                             setNotifPopupOpen(false);
                             startNav('/notifikasi');
@@ -739,34 +733,10 @@ export default function AppShell({
               </>
             )}
           </div>
-
-          {showNavBar && (
-            <div
-              className="absolute bottom-0 inset-x-0 h-[2.5px] overflow-hidden"
-              style={{ backgroundColor: 'var(--primary-soft)' }}
-            >
-              <style>{`
-                @keyframes fnProgressFill {
-                  0% { width: 12%; }
-                  100% { width: 92%; }
-                }
-              `}</style>
-              <div
-                className="h-full rounded-full"
-                style={{
-                  backgroundColor: 'var(--primary)',
-                  animation: 'fnProgressFill 1.4s cubic-bezier(0.22, 1, 0.36, 1) forwards',
-                }}
-              />
-            </div>
-          )}
         </header>
 
         {/* Page Body dengan Transisi Halus Tiap Menu */}
-        <main
-          className={`flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 transition-opacity duration-150 ${showNavBar ? 'opacity-60 pointer-events-none' : 'opacity-100'
-            }`}
-        >
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6">
           <div key={pathname} className="fn-page-enter">
             {children}
           </div>
@@ -876,7 +846,7 @@ export default function AppShell({
             >
               <Link
                 href="/notifikasi"
-                prefetch={false}
+                prefetch={true}
                 onClick={() => {
                   startNav('/notifikasi');
                   setNotifPopupOpen(false);
@@ -900,7 +870,7 @@ export default function AppShell({
         >
           <Link
             href="/dashboard"
-            prefetch={false}
+            prefetch={true}
             onClick={() => startNav('/dashboard')}
             className="flex flex-col items-center gap-0.5 py-1 text-[11px] font-medium active:scale-95 transition-transform"
             style={{ color: currentPath === '/dashboard' ? 'var(--primary)' : 'var(--muted)' }}
@@ -911,7 +881,7 @@ export default function AppShell({
 
           <Link
             href="/transaksi"
-            prefetch={false}
+            prefetch={true}
             onClick={() => startNav('/transaksi')}
             className="flex flex-col items-center gap-0.5 py-1 text-[11px] font-medium active:scale-95 transition-transform"
             style={{ color: currentPath === '/transaksi' ? 'var(--primary)' : 'var(--muted)' }}
@@ -934,7 +904,7 @@ export default function AppShell({
 
           <Link
             href="/anggaran"
-            prefetch={false}
+            prefetch={true}
             onClick={() => startNav('/anggaran')}
             className="flex flex-col items-center gap-0.5 py-1 text-[11px] font-medium active:scale-95 transition-transform"
             style={{ color: currentPath === '/anggaran' ? 'var(--primary)' : 'var(--muted)' }}
@@ -966,7 +936,7 @@ export default function AppShell({
               <Link
                 key={item.href}
                 href={item.href}
-                prefetch={false}
+                prefetch={true}
                 onClick={() => startNav(item.href)}
                 className="flex flex-col items-center gap-0.5 text-[11px] font-medium active:scale-95 transition-transform"
                 style={{ color: active ? 'var(--primary)' : 'var(--muted)' }}
@@ -1027,7 +997,7 @@ export default function AppShell({
                   <Link
                     key={item.href}
                     href={item.href}
-                    prefetch={false}
+                    prefetch={true}
                     onClick={() => {
                       startNav(item.href);
                       setMoreOpen(false);
