@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Eye, EyeSlash } from '@phosphor-icons/react';
 import { formatRupiah } from '@/lib/format';
-import type { JenisTrx } from '@/lib/types/database';
+import { getFinaraStore, subscribeFinaraStore } from './AppShell';
 
 interface DashboardSaldoCardProps {
   labelSaldo: string;
@@ -12,14 +12,7 @@ interface DashboardSaldoCardProps {
   pengeluaran: number;
   bulan: number;
   tahun: number;
-}
-
-interface PendingDeltaItem {
-  id: string;
-  jumlah: number;
-  jenis: JenisTrx;
-  tanggal: string;
-  confirmed: boolean;
+  serverTrxIds?: string[];
 }
 
 function RollingRupiah({ value }: { value: number }) {
@@ -67,16 +60,10 @@ export function DashboardSaldoCard({
   pengeluaran,
   bulan,
   tahun,
+  serverTrxIds = [],
 }: DashboardSaldoCardProps) {
   const [hidden, setHidden] = useState(false);
-  const [pendingItems, setPendingItems] = useState<PendingDeltaItem[]>([]);
-  const serverKey = `${saldo}-${pemasukan}-${pengeluaran}`;
-  const [prevServerKey, setPrevServerKey] = useState(serverKey);
-
-  if (serverKey !== prevServerKey) {
-    setPrevServerKey(serverKey);
-    setPendingItems((prev) => prev.filter((item) => !item.confirmed));
-  }
+  const [storeTick, setStoreTick] = useState(0);
 
   useEffect(() => {
     try {
@@ -85,66 +72,7 @@ export function DashboardSaldoCard({
       }
     } catch {
     }
-  }, []);
-
-  // Bersihkan item yang sudah terkonfirmasi ketika prop server terbaru masuk
-  useEffect(() => {
-    setPendingItems((prev) => prev.filter((item) => !item.confirmed));
-  }, [saldo, pemasukan, pengeluaran]);
-
-  useEffect(() => {
-    function onOptimisticAdd(e: Event) {
-      const detail = (
-        e as CustomEvent<{
-          id: string;
-          jumlah: number;
-          jenis: JenisTrx;
-          tanggal: string;
-        }>
-      ).detail;
-      if (!detail) return;
-
-      setPendingItems((prev) => [
-        ...prev.filter((item) => item.id !== detail.id),
-        {
-          id: detail.id,
-          jumlah: Math.round(Number(detail.jumlah)),
-          jenis: detail.jenis,
-          tanggal: detail.tanggal,
-          confirmed: false,
-        },
-      ]);
-    }
-
-    function onConfirmed(e: Event) {
-      const id = (e as CustomEvent<{ id: string }>).detail?.id;
-      if (!id) return;
-      setPendingItems((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, confirmed: true } : item))
-      );
-    }
-
-    function onRollback(e: Event) {
-      const id = (e as CustomEvent<{ id: string }>).detail?.id;
-      if (!id) return;
-      setPendingItems((prev) => prev.filter((item) => item.id !== id));
-    }
-
-    function onClearCache() {
-      setPendingItems([]);
-    }
-
-    window.addEventListener('finara:trx-optimistic-add', onOptimisticAdd);
-    window.addEventListener('finara:trx-confirmed', onConfirmed);
-    window.addEventListener('finara:trx-rollback', onRollback);
-    window.addEventListener('finara:clear-cache', onClearCache);
-
-    return () => {
-      window.removeEventListener('finara:trx-optimistic-add', onOptimisticAdd);
-      window.removeEventListener('finara:trx-confirmed', onConfirmed);
-      window.removeEventListener('finara:trx-rollback', onRollback);
-      window.removeEventListener('finara:clear-cache', onClearCache);
-    };
+    return subscribeFinaraStore(() => setStoreTick((t) => t + 1));
   }, []);
 
   function toggleHidden() {
@@ -153,13 +81,15 @@ export function DashboardSaldoCard({
       try {
         localStorage.setItem('finara-hide-saldo', next ? '1' : '0');
       } catch {
-        // Abaikan jika storage dibatasi
       }
       return next;
     });
   }
 
   const { effectiveSaldo, effectivePemasukan, effectivePengeluaran } = useMemo(() => {
+    void storeTick;
+    const store = getFinaraStore().trx;
+    const serverIdSet = new Set(serverTrxIds);
     const startCurrent = `${tahun}-${String(bulan).padStart(2, '0')}-01`;
     const endCurrent =
       bulan === 12 ? `${tahun + 1}-01-01` : `${tahun}-${String(bulan + 1).padStart(2, '0')}-01`;
@@ -167,13 +97,34 @@ export function DashboardSaldoCard({
     let extraMasuk = 0;
     let extraKeluar = 0;
 
-    for (const item of pendingItems) {
-      if (item.tanggal >= startCurrent && item.tanggal < endCurrent) {
-        if (item.jenis === 'PEMASUKAN') {
-          extraMasuk += item.jumlah;
-        } else {
-          extraKeluar += item.jumlah;
-        }
+    for (const item of store.added) {
+      if (!serverIdSet.has(item.id) && item.tanggal >= startCurrent && item.tanggal < endCurrent) {
+        const amt = Math.round(Number(item.jumlah));
+        if (item.jenis === 'PEMASUKAN') extraMasuk += amt;
+        else extraKeluar += amt;
+      }
+    }
+
+    for (const [id, item] of Object.entries(store.deleted)) {
+      if (serverIdSet.has(id) && item.tanggal >= startCurrent && item.tanggal < endCurrent) {
+        const amt = Math.round(Number(item.jumlah));
+        if (item.jenis === 'PEMASUKAN') extraMasuk -= amt;
+        else extraKeluar -= amt;
+      }
+    }
+
+    for (const [id, upd] of Object.entries(store.updated)) {
+      if (!serverIdSet.has(id)) continue;
+      const orig = store.originals[id];
+      if (orig && orig.tanggal >= startCurrent && orig.tanggal < endCurrent) {
+        const origAmt = Math.round(Number(orig.jumlah));
+        if (orig.jenis === 'PEMASUKAN') extraMasuk -= origAmt;
+        else extraKeluar -= origAmt;
+      }
+      if (upd.tanggal >= startCurrent && upd.tanggal < endCurrent) {
+        const updAmt = Math.round(Number(upd.jumlah));
+        if (upd.jenis === 'PEMASUKAN') extraMasuk += updAmt;
+        else extraKeluar += updAmt;
       }
     }
 
@@ -182,7 +133,7 @@ export function DashboardSaldoCard({
       effectivePengeluaran: pengeluaran + extraKeluar,
       effectiveSaldo: saldo + extraMasuk - extraKeluar,
     };
-  }, [saldo, pemasukan, pengeluaran, pendingItems, bulan, tahun]);
+  }, [saldo, pemasukan, pengeluaran, bulan, tahun, serverTrxIds, storeTick]);
 
   return (
     <section

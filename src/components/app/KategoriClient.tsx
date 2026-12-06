@@ -1,316 +1,402 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { Lock, Plus, Trash } from '@phosphor-icons/react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Trash, ArrowsClockwise } from '@phosphor-icons/react';
+import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { useToast } from '@/components/ui/ToastProvider';
-import {
-  AVAILABLE_COLORS,
-  AVAILABLE_ICONS,
-  CategoryIconChip,
-  renderPhosphorIcon,
-} from '@/components/ui/CategoryIcon';
-import type { JenisTrx, Kategori } from '@/lib/types/database';
+import { formatAngka, formatRupiah, formatTanggal, getTodayISO } from '@/lib/format';
+import { getFinaraStore, subscribeFinaraStore, updateFinaraStore } from './AppShell';
 
-declare global {
-  interface Window {
-    __finaraDirty?: boolean;
-    __finaraPendingSyncCount?: number;
-  }
+export interface TagihanViewItem {
+  id: string;
+  nama: string;
+  jumlah: number | null;
+  tanggal_jatuh_tempo: string;
+  berulang: boolean;
+  aktif: boolean;
+  selisihHari: number;
 }
 
-function trackPendingSync(delta: number) {
-  if (typeof window === 'undefined') return;
-  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
-  window.__finaraPendingSyncCount = next;
-  if (next === 0) {
-    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
-  }
-}
-
-export function KategoriClient({ categories }: { categories: Kategori[] }) {
+export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
   const { showToast } = useToast();
-  const [localCategories, setLocalCategories] = useState<Kategori[]>(categories);
-  const [tab, setTab] = useState<JenisTrx>('PENGELUARAN');
+  const [storeTick, setStoreTick] = useState(0);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
+
   const [nama, setNama] = useState('');
-  const [ikon, setIkon] = useState('ForkKnife');
-  const [warna, setWarna] = useState('#0B5C46');
+  const [jumlahDigits, setJumlahDigits] = useState('');
+  const [jatuhTempo, setJatuhTempo] = useState('');
+  const [berulang, setBerulang] = useState(true);
 
   useEffect(() => {
-    setLocalCategories(categories);
-  }, [categories]);
+    return subscribeFinaraStore(() => setStoreTick((t) => t + 1));
+  }, []);
 
-  const filtered = localCategories.filter((c) => c.jenis === tab);
+  const effectiveItems = useMemo(() => {
+    void storeTick;
+    const store = getFinaraStore().bills;
+    const deletedSet = new Set(store.deletedIds);
+    const base = items
+      .filter((t) => !deletedSet.has(t.id))
+      .map((t) => (t.id in store.toggled ? { ...t, aktif: store.toggled[t.id] } : t));
+    const baseIds = new Set(base.map((t) => t.id));
+    const extra = store.added
+      .filter((t) => !baseIds.has(t.id) && !deletedSet.has(t.id))
+      .map((t) => (t.id in store.toggled ? { ...t, aktif: store.toggled[t.id] } : t));
 
-  function handleAdd(e: React.FormEvent) {
+    return [...base, ...extra].sort((a, b) =>
+      a.tanggal_jatuh_tempo.localeCompare(b.tanggal_jatuh_tempo)
+    );
+  }, [items, storeTick]);
+
+  function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     if (nama.trim().length < 2) {
-      showToast('Nama kategori minimal 2 karakter.', 'error');
+      showToast('Nama tagihan minimal 2 karakter.', 'error');
+      return;
+    }
+    if (!jatuhTempo) {
+      showToast('Pilih tanggal jatuh tempo.', 'error');
       return;
     }
 
-    const cleanNama = nama.trim();
     const tempId = `temp-${Date.now()}`;
-    const optimisticKat: Kategori = {
+    const nominal = jumlahDigits ? parseInt(jumlahDigits, 10) : null;
+    const cleanNama = nama.trim();
+    const selisihHari = differenceInCalendarDays(
+      parseISO(jatuhTempo),
+      parseISO(getTodayISO())
+    );
+
+    const optimisticBill: TagihanViewItem = {
       id: tempId,
       nama: cleanNama,
-      jenis: tab,
-      ikon,
-      warna,
-      profil_target: 'semua',
-      is_bawaan: false,
-      id_pengguna: 'temp',
+      jumlah: nominal && nominal > 0 ? nominal : null,
+      tanggal_jatuh_tempo: jatuhTempo,
+      berulang,
+      aktif: true,
+      selisihHari,
     };
 
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
-    setLocalCategories((prev) =>
-      [...prev, optimisticKat].sort((a, b) => {
-        if (a.is_bawaan !== b.is_bawaan) return a.is_bawaan ? -1 : 1;
-        return a.nama.localeCompare(b.nama);
-      })
-    );
-    window.dispatchEvent(
-      new CustomEvent('finara:category-added', {
-        detail: {
-          id: tempId,
-          nama: cleanNama,
-          jenis: tab,
-          ikon,
-          warna,
-        },
-      })
-    );
+    updateFinaraStore((store) => {
+      store.bills.added.push(optimisticBill);
+    });
 
     setNama('');
-    showToast('Kategori berhasil ditambahkan.', 'success');
+    setJumlahDigits('');
+    setJatuhTempo('');
+    showToast('Pengingat tagihan ditambahkan.', 'success');
 
     void fetch('/api/quick-actions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
       body: JSON.stringify({
-        action: 'create_category',
+        action: 'create_bill',
         payload: {
           nama: cleanNama,
-          jenis: optimisticKat.jenis,
-          ikon: optimisticKat.ikon,
-          warna: optimisticKat.warna,
+          jumlah: nominal,
+          tanggal_jatuh_tempo: optimisticBill.tanggal_jatuh_tempo,
+          berulang: optimisticBill.berulang,
+          aktif: true,
         },
       }),
     })
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalCategories((prev) => prev.filter((c) => c.id !== tempId));
-          window.dispatchEvent(
-            new CustomEvent('finara:category-deleted', { detail: { id: tempId } })
-          );
-          showToast(res.message || 'Gagal menambahkan kategori.', 'error');
+          updateFinaraStore((store) => {
+            store.bills.added = store.bills.added.filter((item) => item.id !== tempId);
+          });
+          showToast(res.message || 'Gagal membuat pengingat tagihan.', 'error');
           return;
         }
-        if (res.category) {
-          setLocalCategories((prev) =>
-            prev.map((c) => (c.id === tempId ? res.category : c))
-          );
-          window.dispatchEvent(
-            new CustomEvent('finara:category-confirmed', {
-              detail: { tempId, category: res.category },
-            })
-          );
-        }
+        updateFinaraStore((store) => {
+          if (res.bill) {
+            store.bills.added = store.bills.added.map((item) =>
+              item.id === tempId ? { ...res.bill, selisihHari } : item
+            );
+          }
+          if (res.newNotification) {
+            const exists = store.notifications.added.some(
+              (n) =>
+                n.id === res.newNotification.id ||
+                (res.newNotification.kunci_unik && n.kunci_unik === res.newNotification.kunci_unik)
+            );
+            if (!exists) {
+              store.notifications.added = [res.newNotification, ...store.notifications.added];
+            }
+          }
+        });
       })
       .catch(() => {
-        setLocalCategories((prev) => prev.filter((c) => c.id !== tempId));
-        window.dispatchEvent(
-          new CustomEvent('finara:category-deleted', { detail: { id: tempId } })
-        );
-        showToast('Gagal menambahkan kategori.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
+        updateFinaraStore((store) => {
+          store.bills.added = store.bills.added.filter((item) => item.id !== tempId);
+        });
+        showToast('Gagal terhubung ke server.', 'error');
       });
   }
 
-  function handleDelete(id: string) {
+  function handleToggle(id: string, targetAktif: boolean) {
     if (id.startsWith('temp-')) return;
-    const snapshot = localCategories;
-    const targetCat = snapshot.find((c) => c.id === id);
+    const prevVal = getFinaraStore().bills.toggled[id];
 
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
-    setLocalCategories((prev) => prev.filter((c) => c.id !== id));
-    window.dispatchEvent(new CustomEvent('finara:category-deleted', { detail: { id } }));
-    showToast('Kategori dihapus.', 'success');
+    updateFinaraStore((store) => {
+      store.bills.toggled[id] = targetAktif;
+    });
+    showToast(targetAktif ? 'Pengingat diaktifkan.' : 'Pengingat dijeda.', 'success');
 
     void fetch('/api/quick-actions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
-      body: JSON.stringify({ action: 'delete_category', id }),
+      body: JSON.stringify({ action: 'toggle_bill', id, aktif: targetAktif }),
     })
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalCategories(snapshot);
-          if (targetCat) {
-            window.dispatchEvent(
-              new CustomEvent('finara:category-added', { detail: targetCat })
-            );
-          }
-          showToast(res.message || 'Gagal menghapus kategori.', 'error');
+          updateFinaraStore((store) => {
+            if (prevVal === undefined) delete store.bills.toggled[id];
+            else store.bills.toggled[id] = prevVal;
+          });
+          showToast(res.message, 'error');
         }
       })
       .catch(() => {
-        setLocalCategories(snapshot);
-        if (targetCat) {
-          window.dispatchEvent(
-            new CustomEvent('finara:category-added', { detail: targetCat })
-          );
+        updateFinaraStore((store) => {
+          if (prevVal === undefined) delete store.bills.toggled[id];
+          else store.bills.toggled[id] = prevVal;
+        });
+        showToast('Gagal mengubah status tagihan.', 'error');
+      });
+  }
+
+  function handleDelete(id: string) {
+    if (id.startsWith('temp-')) return;
+
+    setConfirmDeleteId(null);
+    setRemovingIds((prev) => ({ ...prev, [id]: true }));
+    showToast('Pengingat tagihan dihapus.', 'success');
+
+    window.setTimeout(() => {
+      updateFinaraStore((store) => {
+        store.bills.added = store.bills.added.filter((item) => item.id !== id);
+        if (!store.bills.deletedIds.includes(id)) {
+          store.bills.deletedIds.push(id);
         }
-        showToast('Gagal menghapus kategori.', 'error');
+      });
+      setRemovingIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 150);
+
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'delete_bill', id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          updateFinaraStore((store) => {
+            store.bills.deletedIds = store.bills.deletedIds.filter((item) => item !== id);
+          });
+          showToast(res.message, 'error');
+        }
       })
-      .finally(() => {
-        trackPendingSync(-1);
+      .catch(() => {
+        updateFinaraStore((store) => {
+          store.bills.deletedIds = store.bills.deletedIds.filter((item) => item !== id);
+        });
+        showToast('Gagal menghapus pengingat tagihan.', 'error');
       });
   }
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Segmented Tabs */}
-      <div
-        className="inline-flex p-1 rounded-full self-start"
-        style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
-      >
-        {(['PENGELUARAN', 'PEMASUKAN'] as const).map((item) => (
-          <button
-            key={item}
-            type="button"
-            onClick={() => setTab(item)}
-            className="px-4 py-2 rounded-full text-xs sm:text-sm font-semibold cursor-pointer"
-            style={{
-              backgroundColor: tab === item ? 'var(--primary)' : 'transparent',
-              color: tab === item ? 'var(--on-primary)' : 'var(--muted)',
-            }}
-          >
-            {item === 'PENGELUARAN' ? 'Pengeluaran' : 'Pemasukan'}
-          </button>
-        ))}
-      </div>
-
-      {/* Form Tambah Kategori Kustom */}
-      <form onSubmit={handleAdd} className="fn-card p-5 flex flex-col gap-4">
-        <h2 className="fn-display text-base font-semibold">
-          Tambah kategori {tab === 'PENGELUARAN' ? 'pengeluaran' : 'pemasukan'} pribadi
-        </h2>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
-              Nama kategori
-            </label>
-            <input
-              type="text"
-              value={nama}
-              onChange={(e) => setNama(e.target.value)}
-              placeholder="Contoh: Kopi & Nongkrong"
-              className="fn-input"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
-              Warna
-            </label>
-            <div className="flex flex-wrap gap-2 pt-1">
-              {AVAILABLE_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  onClick={() => setWarna(hex)}
-                  aria-label={`Pilih warna ${hex}`}
-                  className="w-8 h-8 rounded-full border-2 transition-transform cursor-pointer"
-                  style={{
-                    backgroundColor: hex,
-                    borderColor: warna === hex ? 'var(--ink)' : 'transparent',
-                    transform: warna === hex ? 'scale(1.12)' : 'scale(1)',
-                  }}
-                />
-              ))}
-            </div>
-          </div>
+      <form onSubmit={handleCreate} className="fn-card p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+        <div>
+          <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+            Nama tagihan
+          </label>
+          <input
+            type="text"
+            value={nama}
+            onChange={(e) => setNama(e.target.value)}
+            placeholder="Contoh: Bayar Kos"
+            className="fn-input"
+          />
         </div>
 
         <div>
           <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
-            Pilih ikon
+            Nominal perkiraan (opsional)
           </label>
-          <div className="grid grid-cols-6 sm:grid-cols-13 gap-2">
-            {AVAILABLE_ICONS.map((ic) => {
-              const active = ikon === ic.name;
-              return (
-                <button
-                  key={ic.name}
-                  type="button"
-                  onClick={() => setIkon(ic.name)}
-                  title={ic.label}
-                  className="h-10 rounded-xl border inline-flex items-center justify-center cursor-pointer"
-                  style={{
-                    backgroundColor: active ? 'var(--primary-soft)' : 'var(--bg)',
-                    borderColor: active ? 'var(--primary)' : 'var(--border)',
-                    color: active ? 'var(--primary)' : 'var(--ink)',
-                  }}
-                >
-                  {renderPhosphorIcon(ic.name, 20)}
-                </button>
-              );
-            })}
-          </div>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={jumlahDigits ? formatAngka(jumlahDigits) : ''}
+            onChange={(e) => setJumlahDigits(e.target.value.replace(/\D/g, '').slice(0, 12))}
+            placeholder="Contoh: 750.000"
+            className="fn-input fn-num"
+          />
         </div>
 
-        <button type="submit" className="fn-btn fn-btn-primary self-start active:scale-95 transition-transform">
-          <Plus size={18} weight="bold" />
-          <span>Tambah kategori</span>
-        </button>
+        <div>
+          <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+            Tanggal jatuh tempo
+          </label>
+          <input
+            type="date"
+            value={jatuhTempo}
+            onChange={(e) => setJatuhTempo(e.target.value)}
+            className="fn-input"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={berulang}
+              onChange={(e) => setBerulang(e.target.checked)}
+              className="w-4 h-4 accent-[#0B5C46]"
+            />
+            <span>Bulanan</span>
+          </label>
+
+          <button
+            type="submit"
+            className="fn-btn fn-btn-primary active:scale-95 transition-transform"
+          >
+            <Plus size={18} weight="bold" />
+            <span>Tambah</span>
+          </button>
+        </div>
       </form>
 
-      {/* Daftar Kategori */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {filtered.map((kat) => {
-          const isTemp = kat.id.startsWith('temp-');
-          return (
-            <div key={kat.id} className="fn-card p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <CategoryIconChip ikon={kat.ikon} warna={kat.warna} size={40} />
-                <div className="min-w-0">
-                  <p className="font-semibold text-sm truncate">{kat.nama}</p>
-                  <p className="text-xs" style={{ color: 'var(--muted)' }}>
-                    {kat.is_bawaan ? 'Kategori bawaan' : 'Kategori pribadi'}
-                  </p>
-                </div>
-              </div>
-
-              {kat.is_bawaan ? (
-                <span title="Kategori bawaan tidak dapat dihapus" style={{ color: 'var(--muted)' }}>
-                  <Lock size={16} />
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isTemp}
-                  onClick={() => handleDelete(kat.id)}
-                  aria-label={`Hapus kategori ${kat.nama}`}
-                  className="p-2 rounded-xl border hover:opacity-80 cursor-pointer disabled:opacity-40"
-                  style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+      {effectiveItems.length === 0 ? (
+        <div className="fn-card p-8 text-center">
+          <p className="fn-display text-lg font-semibold">Belum ada pengingat tagihan</p>
+          <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
+            Tambahkan jadwal kos, listrik, internet, atau langganan agar tidak terlambat bayar.
+          </p>
+        </div>
+      ) : (
+        <div className="fn-card overflow-hidden">
+          <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
+            {effectiveItems.map((t) => {
+              const isRemoving = Boolean(removingIds[t.id]);
+              const isTemp = t.id.startsWith('temp-');
+              return (
+                <li
+                  key={t.id}
+                  className={`p-4 sm:px-5 flex items-center justify-between gap-3 flex-wrap transition-all duration-200 ${
+                    isRemoving ? 'opacity-0 scale-[0.98] pointer-events-none' : 'scale-100'
+                  }`}
+                  style={{ opacity: isRemoving ? 0 : t.aktif ? 1 : 0.8 }}
                 >
-                  <Trash size={16} />
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="font-semibold text-sm">{t.nama}</p>
+                      {t.berulang && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full"
+                          style={{ backgroundColor: 'var(--primary-soft)', color: 'var(--primary)' }}
+                        >
+                          <ArrowsClockwise size={12} />
+                          <span>Bulanan</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs mt-0.5 fn-num" style={{ color: 'var(--muted)' }}>
+                      Jatuh tempo {formatTanggal(t.tanggal_jatuh_tempo)}
+                      {t.jumlah ? ` • ${formatRupiah(t.jumlah)}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 sm:gap-2.5">
+                    <span
+                      className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-md fn-num select-none"
+                      style={{
+                        backgroundColor: !t.aktif
+                          ? 'var(--bg)'
+                          : t.selisihHari <= 3
+                            ? 'var(--accent-soft)'
+                            : 'var(--primary-soft)',
+                        color: !t.aktif
+                          ? 'var(--muted)'
+                          : t.selisihHari <= 3
+                            ? 'var(--accent-strong)'
+                            : 'var(--primary)',
+                      }}
+                    >
+                      <span>
+                        {!t.aktif
+                          ? 'Dijeda'
+                          : t.selisihHari < 0
+                            ? 'Lewat tempo'
+                            : t.selisihHari === 0
+                              ? 'Hari ini'
+                              : `${t.selisihHari} hari lagi`}
+                      </span>
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={isTemp}
+                      onClick={() => handleToggle(t.id, !t.aktif)}
+                      className="inline-flex items-center justify-center min-w-[82px] px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer active:scale-95 transition-all duration-150 disabled:opacity-50"
+                      style={{
+                        backgroundColor: t.aktif ? 'var(--surface)' : 'var(--primary-soft)',
+                        borderColor: t.aktif ? 'var(--border-strong)' : 'var(--primary)',
+                        color: t.aktif ? 'inherit' : 'var(--primary)',
+                      }}
+                    >
+                      <span>{t.aktif ? 'Jeda' : 'Aktifkan'}</span>
+                    </button>
+
+                    {confirmDeleteId === t.id ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(t.id)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer active:scale-95 transition-transform"
+                          style={{ backgroundColor: 'var(--danger)' }}
+                        >
+                          Hapus
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer active:scale-95 transition-transform"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isTemp}
+                        onClick={() => setConfirmDeleteId(t.id)}
+                        aria-label={`Hapus tagihan ${t.nama}`}
+                        className="p-2 rounded-xl border hover:opacity-80 active:scale-95 transition-all duration-150 cursor-pointer disabled:opacity-40"
+                        style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                      >
+                        <Trash size={16} />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

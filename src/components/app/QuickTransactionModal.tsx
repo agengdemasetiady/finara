@@ -6,14 +6,8 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, getTodayISO } from '@/lib/format';
 import { subDays, format } from 'date-fns';
+import { updateFinaraStore } from './AppShell';
 import type { JenisTrx } from '@/lib/types/database';
-
-declare global {
-  interface Window {
-    __finaraDirty?: boolean;
-    __finaraPendingSyncCount?: number;
-  }
-}
 
 export interface SimpleCategory {
   id: string;
@@ -30,15 +24,6 @@ function createRequestNonce(): string {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function trackPendingSync(delta: number) {
-  if (typeof window === 'undefined') return;
-  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
-  window.__finaraPendingSyncCount = next;
-  if (next === 0) {
-    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
-  }
 }
 
 export function QuickTransactionModal({
@@ -145,12 +130,9 @@ export function QuickTransactionModal({
       idempotencyKey,
     };
 
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
-    window.dispatchEvent(
-      new CustomEvent('finara:trx-optimistic-add', {
-        detail: {
+    updateFinaraStore((store) => {
+      store.trx.added = [
+        {
           id: tempId,
           jumlah: nominal,
           jenis,
@@ -158,8 +140,9 @@ export function QuickTransactionModal({
           catatan: cleanNote,
           id_kategori: selectedKat,
         },
-      })
-    );
+        ...store.trx.added,
+      ];
+    });
 
     showToast('Tersimpan', 'success');
     onClose();
@@ -176,43 +159,42 @@ export function QuickTransactionModal({
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          window.dispatchEvent(
-            new CustomEvent('finara:trx-rollback', {
-              detail: { id: tempId },
-            })
-          );
+          updateFinaraStore((store) => {
+            store.trx.added = store.trx.added.filter((row) => row.id !== tempId);
+          });
           showToast(res.message || 'Gagal menyimpan transaksi.', 'error');
           return;
         }
 
-        window.dispatchEvent(
-          new CustomEvent('finara:trx-confirmed', {
-            detail: { id: tempId, transaction: res.transaction || null },
-          })
-        );
-
-        if (res.newNotification) {
-          window.dispatchEvent(
-            new CustomEvent('finara:notif-added', {
-              detail: res.newNotification,
-            })
-          );
-        }
+        updateFinaraStore((store) => {
+          if (res.transaction) {
+            store.trx.added = store.trx.added.map((row) =>
+              row.id === tempId
+                ? { ...res.transaction, jumlah: Number(res.transaction.jumlah) }
+                : row
+            );
+          }
+          if (res.newNotification) {
+            const exists = store.notifications.added.some(
+              (n) =>
+                n.id === res.newNotification.id ||
+                (res.newNotification.kunci_unik && n.kunci_unik === res.newNotification.kunci_unik)
+            );
+            if (!exists) {
+              store.notifications.added = [res.newNotification, ...store.notifications.added];
+            }
+          }
+        });
 
         if (res.warning) {
           showToast(res.warning, 'warning');
         }
       })
       .catch(() => {
-        window.dispatchEvent(
-          new CustomEvent('finara:trx-rollback', {
-            detail: { id: tempId },
-          })
-        );
+        updateFinaraStore((store) => {
+          store.trx.added = store.trx.added.filter((row) => row.id !== tempId);
+        });
         showToast('Gagal terhubung ke server.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 

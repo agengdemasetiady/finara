@@ -6,15 +6,9 @@ import { MagnifyingGlass, PencilSimple, Trash, X } from '@phosphor-icons/react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, formatHariKelompok, formatRupiah, getTodayISO } from '@/lib/format';
+import { getFinaraStore, subscribeFinaraStore, updateFinaraStore } from './AppShell';
 import type { JenisTrx } from '@/lib/types/database';
 import type { SimpleCategory } from './QuickTransactionModal';
-
-declare global {
-  interface Window {
-    __finaraDirty?: boolean;
-    __finaraPendingSyncCount?: number;
-  }
-}
 
 export interface TransaksiRow {
   id: string;
@@ -33,13 +27,15 @@ const FILTER_TABS = [
 
 const JENIS_OPTIONS = ['PENGELUARAN', 'PEMASUKAN'] as const;
 
-function trackPendingSync(delta: number) {
-  if (typeof window === 'undefined') return;
-  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
-  window.__finaraPendingSyncCount = next;
-  if (next === 0) {
-    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
+function getActivePeriod(): { bulan: number; tahun: number } {
+  const now = new Date();
+  if (typeof window === 'undefined') {
+    return { bulan: now.getMonth() + 1, tahun: now.getFullYear() };
   }
+  const sp = new URLSearchParams(window.location.search);
+  const bulan = Math.min(12, Math.max(1, parseInt(sp.get('bulan') || String(now.getMonth() + 1), 10)));
+  const tahun = Math.min(2100, Math.max(2020, parseInt(sp.get('tahun') || String(now.getFullYear()), 10)));
+  return { bulan, tahun };
 }
 
 function AnimatedRupiah({
@@ -94,10 +90,9 @@ export function TransaksiClient({
   categories: SimpleCategory[];
 }) {
   const { showToast } = useToast();
-  const [localTransactions, setLocalTransactions] = useState<TransaksiRow[]>(transactions);
+  const [storeTick, setStoreTick] = useState(0);
   const [highlightedIds, setHighlightedIds] = useState<Record<string, boolean>>({});
   const [filterPulse, setFilterPulse] = useState(false);
-  const prevTransactionsRef = useRef<TransaksiRow[]>(transactions);
 
   const [jenisFilter, setJenisFilter] = useState<'SEMUA' | JenisTrx>('SEMUA');
   const [katFilter, setKatFilter] = useState<string>('SEMUA');
@@ -119,85 +114,56 @@ export function TransaksiClient({
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    setLocalTransactions(transactions);
-
-    if (prevTransactionsRef.current !== transactions) {
-      const oldIds = new Set(prevTransactionsRef.current.map((t) => t.id));
-      const newIds = transactions.filter((t) => !oldIds.has(t.id)).map((t) => t.id);
-      prevTransactionsRef.current = transactions;
-
-      if (newIds.length > 0) {
-        setHighlightedIds((prev) => {
-          const next = { ...prev };
-          for (const id of newIds) next[id] = true;
-          return next;
-        });
-        setTimeout(() => {
-          setHighlightedIds((prev) => {
-            const copy = { ...prev };
-            for (const id of newIds) delete copy[id];
-            return copy;
-          });
-        }, 2000);
-      }
-    }
-  }, [transactions]);
-
-  useEffect(() => {
     setMounted(true);
-
-    function onOptimisticAdd(e: Event) {
-      const detail = (e as CustomEvent<TransaksiRow>).detail;
-      if (!detail?.id) return;
-
-      setLocalTransactions((prev) =>
-        [detail, ...prev].sort((a, b) => b.tanggal.localeCompare(a.tanggal))
-      );
-      setHighlightedIds((prev) => ({ ...prev, [detail.id]: true }));
-      window.setTimeout(() => {
-        setHighlightedIds((prev) => {
-          const copy = { ...prev };
-          delete copy[detail.id];
-          return copy;
-        });
-      }, 2000);
-    }
-
-    function onTrxConfirmed(e: Event) {
-      const detail = (e as CustomEvent<{ id: string; transaction?: TransaksiRow | null }>).detail;
-      if (!detail?.id || !detail.transaction) return;
-      const confirmed = detail.transaction;
-
-      setLocalTransactions((prev) =>
-        prev.map((row) => (row.id === detail.id ? { ...confirmed, jumlah: Number(confirmed.jumlah) } : row))
-      );
-    }
-
-    function onTrxRollback(e: Event) {
-      const id = (e as CustomEvent<{ id: string }>).detail?.id;
-      if (!id) return;
-      setLocalTransactions((prev) => prev.filter((row) => row.id !== id));
-    }
-
-    function onClearCache() {
-      setLocalTransactions([]);
-      setHighlightedIds({});
-    }
-
-    window.addEventListener('finara:trx-optimistic-add', onOptimisticAdd);
-    window.addEventListener('finara:trx-confirmed', onTrxConfirmed);
-    window.addEventListener('finara:trx-rollback', onTrxRollback);
-    window.addEventListener('finara:clear-cache', onClearCache);
-
+    const unsub = subscribeFinaraStore(() => setStoreTick((t) => t + 1));
     return () => {
+      unsub();
       if (interactTimerRef.current) clearTimeout(interactTimerRef.current);
       if (filterPulseTimerRef.current) clearTimeout(filterPulseTimerRef.current);
-      window.removeEventListener('finara:trx-optimistic-add', onOptimisticAdd);
-      window.removeEventListener('finara:trx-confirmed', onTrxConfirmed);
-      window.removeEventListener('finara:trx-rollback', onTrxRollback);
-      window.removeEventListener('finara:clear-cache', onClearCache);
     };
   }, []);
+
+  const effectiveTransactions = useMemo(() => {
+    void storeTick;
+    const store = getFinaraStore().trx;
+    const { bulan, tahun } = getActivePeriod();
+    const startDate = `${tahun}-${String(bulan).padStart(2, '0')}-01`;
+    const endDate =
+      bulan === 12 ? `${tahun + 1}-01-01` : `${tahun}-${String(bulan + 1).padStart(2, '0')}-01`;
+
+    const base = transactions
+      .filter((t) => !store.deleted[t.id])
+      .map((t) => (store.updated[t.id] ? store.updated[t.id] : t));
+
+    const baseIds = new Set(base.map((t) => t.id));
+    const extraAdded = store.added.filter(
+      (t) =>
+        !baseIds.has(t.id) &&
+        !store.deleted[t.id] &&
+        t.tanggal >= startDate &&
+        t.tanggal < endDate
+    );
+
+    return [...extraAdded, ...base].sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+  }, [transactions, storeTick]);
+
+  const effectiveCategories = useMemo(() => {
+    void storeTick;
+    const catStore = getFinaraStore().categories;
+    const deletedSet = new Set(catStore.deletedIds);
+    const base = categories.filter((c) => !deletedSet.has(c.id));
+    const baseIds = new Set(base.map((c) => c.id));
+    const extra: SimpleCategory[] = catStore.added
+      .filter((c) => !baseIds.has(c.id) && !deletedSet.has(c.id))
+      .map((c) => ({
+        id: c.id,
+        nama: c.nama,
+        jenis: c.jenis,
+        ikon: c.ikon,
+        warna: c.warna,
+      }));
+    return [...base, ...extra].sort((a, b) => a.nama.localeCompare(b.nama));
+  }, [categories, storeTick]);
 
   function triggerMicroFilterBeat() {
     setFilterPulse(true);
@@ -215,11 +181,11 @@ export function TransaksiClient({
     }, 1200);
   }
 
-  const katMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+  const katMap = useMemo(() => new Map(effectiveCategories.map((c) => [c.id, c])), [effectiveCategories]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return localTransactions.filter((t) => {
+    return effectiveTransactions.filter((t) => {
       if (jenisFilter !== 'SEMUA' && t.jenis !== jenisFilter) return false;
       if (katFilter !== 'SEMUA' && t.id_kategori !== katFilter) return false;
       if (q) {
@@ -229,7 +195,7 @@ export function TransaksiClient({
       }
       return true;
     });
-  }, [localTransactions, jenisFilter, katFilter, search, katMap]);
+  }, [effectiveTransactions, jenisFilter, katFilter, search, katMap]);
 
   const grouped = useMemo(() => {
     const groups = new Map<string, TransaksiRow[]>();
@@ -242,6 +208,7 @@ export function TransaksiClient({
   }, [filtered]);
 
   function openEdit(t: TransaksiRow) {
+    if (t.id.startsWith('temp-')) return;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -267,8 +234,9 @@ export function TransaksiClient({
     }
 
     const targetId = editing.id;
-    const snapshot = localTransactions;
-    const payload = {
+    const prevRow = { ...editing };
+    const updatedRow: TransaksiRow = {
+      id: targetId,
       jumlah: nominal,
       jenis: editJenis,
       tanggal: editTanggal,
@@ -276,15 +244,18 @@ export function TransaksiClient({
       id_kategori: editKat,
     };
 
-    window.__finaraDirty = true;
-    trackPendingSync(1);
+    updateFinaraStore((store) => {
+      if (!store.trx.originals[targetId]) {
+        store.trx.originals[targetId] = prevRow;
+      }
+      if (store.trx.added.some((r) => r.id === targetId)) {
+        store.trx.added = store.trx.added.map((r) => (r.id === targetId ? updatedRow : r));
+      } else {
+        store.trx.updated[targetId] = updatedRow;
+      }
+    });
 
     setHighlightedIds((prev) => ({ ...prev, [targetId]: true }));
-    setLocalTransactions((prev) =>
-      prev
-        .map((row) => (row.id === targetId ? { ...row, ...payload } : row))
-        .sort((a, b) => b.tanggal.localeCompare(a.tanggal))
-    );
     setEditing(null);
     showToast('Transaksi diperbarui.', 'success');
 
@@ -300,41 +271,72 @@ export function TransaksiClient({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
-      body: JSON.stringify({ action: 'edit_transaction', id: targetId, payload }),
+      body: JSON.stringify({
+        action: 'edit_transaction',
+        id: targetId,
+        payload: {
+          jumlah: updatedRow.jumlah,
+          jenis: updatedRow.jenis,
+          tanggal: updatedRow.tanggal,
+          catatan: updatedRow.catatan,
+          id_kategori: updatedRow.id_kategori,
+        },
+      }),
     })
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalTransactions(snapshot);
+          updateFinaraStore((store) => {
+            if (store.trx.added.some((r) => r.id === targetId)) {
+              store.trx.added = store.trx.added.map((r) => (r.id === targetId ? prevRow : r));
+            } else {
+              store.trx.updated[targetId] = prevRow;
+            }
+          });
           showToast(res.message || 'Gagal memperbarui transaksi.', 'error');
           return;
         }
         if (res.newNotification) {
-          window.dispatchEvent(
-            new CustomEvent('finara:notif-added', {
-              detail: res.newNotification,
-            })
-          );
+          updateFinaraStore((store) => {
+            const exists = store.notifications.added.some(
+              (n) =>
+                n.id === res.newNotification.id ||
+                (res.newNotification.kunci_unik && n.kunci_unik === res.newNotification.kunci_unik)
+            );
+            if (!exists) {
+              store.notifications.added = [res.newNotification, ...store.notifications.added];
+            }
+          });
         }
         if (res.warning) {
           showToast(res.warning, 'warning');
         }
       })
       .catch(() => {
-        setLocalTransactions(snapshot);
+        updateFinaraStore((store) => {
+          if (store.trx.added.some((r) => r.id === targetId)) {
+            store.trx.added = store.trx.added.map((r) => (r.id === targetId ? prevRow : r));
+          } else {
+            store.trx.updated[targetId] = prevRow;
+          }
+        });
         showToast('Gagal memperbarui transaksi.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
-  function handleDelete(id: string) {
-    const snapshot = localTransactions;
-    window.__finaraDirty = true;
-    trackPendingSync(1);
+  function handleDelete(row: TransaksiRow) {
+    if (row.id.startsWith('temp-')) return;
+    const wasInAdded = getFinaraStore().trx.added.some((r) => r.id === row.id);
 
-    setLocalTransactions((prev) => prev.filter((row) => row.id !== id));
+    updateFinaraStore((store) => {
+      if (wasInAdded) {
+        store.trx.added = store.trx.added.filter((r) => r.id !== row.id);
+      } else {
+        store.trx.deleted[row.id] = row;
+        delete store.trx.updated[row.id];
+      }
+    });
+
     setDeletingId(null);
     showToast('Transaksi dihapus.', 'success');
 
@@ -342,26 +344,35 @@ export function TransaksiClient({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
-      body: JSON.stringify({ action: 'delete_transaction', id }),
+      body: JSON.stringify({ action: 'delete_transaction', id: row.id }),
     })
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalTransactions(snapshot);
+          updateFinaraStore((store) => {
+            if (wasInAdded) {
+              store.trx.added = [row, ...store.trx.added];
+            } else {
+              delete store.trx.deleted[row.id];
+            }
+          });
           showToast(res.message || 'Gagal menghapus transaksi.', 'error');
         }
       })
       .catch(() => {
-        setLocalTransactions(snapshot);
+        updateFinaraStore((store) => {
+          if (wasInAdded) {
+            store.trx.added = [row, ...store.trx.added];
+          } else {
+            delete store.trx.deleted[row.id];
+          }
+        });
         showToast('Gagal menghapus transaksi.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
   const todayISO = getTodayISO();
-  const editFilteredCats = categories.filter((c) => c.jenis === editJenis);
+  const editFilteredCats = effectiveCategories.filter((c) => c.jenis === editJenis);
 
   return (
     <div className="flex flex-col gap-5">
@@ -430,7 +441,7 @@ export function TransaksiClient({
             style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--ink)' }}
           >
             <option value="SEMUA">Semua kategori</option>
-            {categories.map((c) => (
+            {effectiveCategories.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.nama}
               </option>
@@ -507,6 +518,7 @@ export function TransaksiClient({
                     const kat = katMap.get(t.id_kategori);
                     const isMasuk = t.jenis === 'PEMASUKAN';
                     const isHighlighted = Boolean(highlightedIds[t.id]);
+                    const isTemp = t.id.startsWith('temp-');
 
                     return (
                       <li
@@ -541,9 +553,10 @@ export function TransaksiClient({
 
                           <button
                             type="button"
+                            disabled={isTemp}
                             onClick={() => openEdit(t)}
                             aria-label="Edit transaksi"
-                            className="p-2 rounded-xl border hover:opacity-80 cursor-pointer"
+                            className="p-2 rounded-xl border hover:opacity-80 cursor-pointer disabled:opacity-40"
                             style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
                           >
                             <PencilSimple size={16} />
@@ -553,7 +566,7 @@ export function TransaksiClient({
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => handleDelete(t.id)}
+                                onClick={() => handleDelete(t)}
                                 className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
                                 style={{ backgroundColor: 'var(--danger)' }}
                               >
@@ -571,9 +584,10 @@ export function TransaksiClient({
                           ) : (
                             <button
                               type="button"
+                              disabled={isTemp}
                               onClick={() => setDeletingId(t.id)}
                               aria-label="Hapus transaksi"
-                              className="p-2 rounded-xl border hover:opacity-80 cursor-pointer"
+                              className="p-2 rounded-xl border hover:opacity-80 cursor-pointer disabled:opacity-40"
                               style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
                             >
                               <Trash size={16} />
@@ -638,7 +652,7 @@ export function TransaksiClient({
                       type="button"
                       onClick={() => {
                         setEditJenis(item);
-                        const first = categories.find((c) => c.jenis === item);
+                        const first = effectiveCategories.find((c) => c.jenis === item);
                         if (first) setEditKat(first.id);
                       }}
                       className="py-2 rounded-full text-xs font-semibold cursor-pointer transition-colors"

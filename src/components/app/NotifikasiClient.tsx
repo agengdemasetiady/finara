@@ -1,85 +1,67 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Bell, Check, Checks, Trash, Warning } from '@phosphor-icons/react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { formatTanggal } from '@/lib/format';
+import { getFinaraStore, subscribeFinaraStore, updateFinaraStore } from './AppShell';
 import type { Notifikasi } from '@/lib/types/database';
-
-declare global {
-  interface Window {
-    __finaraDirty?: boolean;
-    __finaraPendingSyncCount?: number;
-  }
-}
-
-function trackPendingSync(delta: number) {
-  if (typeof window === 'undefined') return;
-  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
-  window.__finaraPendingSyncCount = next;
-  if (next === 0) {
-    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
-  }
-}
 
 export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
   const { showToast } = useToast();
-  const [localItems, setLocalItems] = useState<Notifikasi[]>(items);
+  const [storeTick, setStoreTick] = useState(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClearRead, setConfirmClearRead] = useState(false);
 
   useEffect(() => {
-    setLocalItems(items);
-  }, [items]);
-
-  useEffect(() => {
-    function onNotifAdded(e: Event) {
-      const item = (e as CustomEvent<Notifikasi>).detail;
-      if (!item?.id) return;
-      setLocalItems((prev) => {
-        if (prev.some((n) => n.id === item.id || (item.kunci_unik && n.kunci_unik === item.kunci_unik))) {
-          return prev;
-        }
-        return [item, ...prev];
-      });
-    }
-
-    function onNotifRead(e: Event) {
-      const id = (e as CustomEvent<{ id: string }>).detail?.id;
-      if (!id) return;
-      setLocalItems((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, sudah_dibaca: true } : n))
-      );
-    }
-
-    function onNotifReadAll() {
-      setLocalItems((prev) => prev.map((n) => ({ ...n, sudah_dibaca: true })));
-    }
-
-    window.addEventListener('finara:notif-added', onNotifAdded);
-    window.addEventListener('finara:notif-read', onNotifRead);
-    window.addEventListener('finara:notif-read-all', onNotifReadAll);
-    return () => {
-      window.removeEventListener('finara:notif-added', onNotifAdded);
-      window.removeEventListener('finara:notif-read', onNotifRead);
-      window.removeEventListener('finara:notif-read-all', onNotifReadAll);
-    };
+    return subscribeFinaraStore(() => setStoreTick((t) => t + 1));
   }, []);
 
-  const unreadCount = localItems.filter((n) => !n.sudah_dibaca).length;
-  const readCount = localItems.length - unreadCount;
+  const effectiveItems = useMemo(() => {
+    void storeTick;
+    const store = getFinaraStore().notifications;
+    const deletedSet = new Set(store.deletedIds);
+    const readSet = new Set(store.readIds);
+
+    const baseMap = new Map<string, Notifikasi>();
+    for (const item of store.added) {
+      if (!deletedSet.has(item.id)) {
+        const isRead = store.readAll || readSet.has(item.id) || item.sudah_dibaca;
+        if (!(store.clearRead && isRead)) {
+          baseMap.set(item.id, { ...item, sudah_dibaca: isRead });
+        }
+      }
+    }
+    for (const item of items) {
+      if (deletedSet.has(item.id)) continue;
+      if (
+        item.kunci_unik &&
+        Array.from(baseMap.values()).some((n) => n.kunci_unik === item.kunci_unik)
+      ) {
+        continue;
+      }
+      const isRead = store.readAll || readSet.has(item.id) || item.sudah_dibaca;
+      if (store.clearRead && isRead) continue;
+      if (!baseMap.has(item.id)) {
+        baseMap.set(item.id, { ...item, sudah_dibaca: isRead });
+      }
+    }
+
+    return Array.from(baseMap.values()).sort((a, b) =>
+      b.dibuat_pada.localeCompare(a.dibuat_pada)
+    );
+  }, [items, storeTick]);
+
+  const unreadCount = effectiveItems.filter((n) => !n.sudah_dibaca).length;
+  const readCount = effectiveItems.length - unreadCount;
 
   function handleReadOne(notif: Notifikasi) {
     if (notif.sudah_dibaca) return;
-    const snapshot = localItems;
-
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
-    setLocalItems((prev) =>
-      prev.map((n) => (n.id === notif.id ? { ...n, sudah_dibaca: true } : n))
-    );
-    window.dispatchEvent(new CustomEvent('finara:notif-read', { detail: { id: notif.id } }));
+    updateFinaraStore((store) => {
+      if (!store.notifications.readIds.includes(notif.id)) {
+        store.notifications.readIds.push(notif.id);
+      }
+    });
 
     void fetch('/api/quick-actions', {
       method: 'POST',
@@ -90,28 +72,25 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalItems(snapshot);
+          updateFinaraStore((store) => {
+            store.notifications.readIds = store.notifications.readIds.filter((i) => i !== notif.id);
+          });
           showToast(res.message || 'Gagal memperbarui notifikasi.', 'error');
         }
       })
       .catch(() => {
-        setLocalItems(snapshot);
+        updateFinaraStore((store) => {
+          store.notifications.readIds = store.notifications.readIds.filter((i) => i !== notif.id);
+        });
         showToast('Gagal memperbarui notifikasi.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
   function handleReadAll() {
     if (unreadCount === 0) return;
-    const snapshot = localItems;
-
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
-    setLocalItems((prev) => prev.map((n) => ({ ...n, sudah_dibaca: true })));
-    window.dispatchEvent(new CustomEvent('finara:notif-read-all'));
+    updateFinaraStore((store) => {
+      store.notifications.readAll = true;
+    });
     showToast('Semua notifikasi ditandai sudah dibaca.', 'success');
 
     void fetch('/api/quick-actions', {
@@ -123,27 +102,27 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalItems(snapshot);
+          updateFinaraStore((store) => {
+            store.notifications.readAll = false;
+          });
           showToast(res.message || 'Gagal memperbarui notifikasi.', 'error');
         }
       })
       .catch(() => {
-        setLocalItems(snapshot);
+        updateFinaraStore((store) => {
+          store.notifications.readAll = false;
+        });
         showToast('Gagal memperbarui notifikasi.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
   function handleDeleteOne(id: string) {
-    const snapshot = localItems;
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
     setConfirmDeleteId(null);
-    setLocalItems((prev) => prev.filter((n) => n.id !== id));
-    window.dispatchEvent(new CustomEvent('finara:notif-deleted', { detail: { id } }));
+    updateFinaraStore((store) => {
+      if (!store.notifications.deletedIds.includes(id)) {
+        store.notifications.deletedIds.push(id);
+      }
+    });
     showToast('Notifikasi dihapus.', 'success');
 
     void fetch('/api/quick-actions', {
@@ -155,28 +134,26 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalItems(snapshot);
+          updateFinaraStore((store) => {
+            store.notifications.deletedIds = store.notifications.deletedIds.filter((i) => i !== id);
+          });
           showToast(res.message || 'Gagal menghapus notifikasi.', 'error');
         }
       })
       .catch(() => {
-        setLocalItems(snapshot);
+        updateFinaraStore((store) => {
+          store.notifications.deletedIds = store.notifications.deletedIds.filter((i) => i !== id);
+        });
         showToast('Gagal menghapus notifikasi.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
   function handleClearAllRead() {
     if (readCount === 0) return;
-    const snapshot = localItems;
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
     setConfirmClearRead(false);
-    setLocalItems((prev) => prev.filter((n) => !n.sudah_dibaca));
-    window.dispatchEvent(new CustomEvent('finara:notif-cleared-read'));
+    updateFinaraStore((store) => {
+      store.notifications.clearRead = true;
+    });
     showToast('Notifikasi yang sudah dibaca dibersihkan.', 'success');
 
     void fetch('/api/quick-actions', {
@@ -188,16 +165,17 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalItems(snapshot);
+          updateFinaraStore((store) => {
+            store.notifications.clearRead = false;
+          });
           showToast(res.message || 'Gagal membersihkan notifikasi.', 'error');
         }
       })
       .catch(() => {
-        setLocalItems(snapshot);
+        updateFinaraStore((store) => {
+          store.notifications.clearRead = false;
+        });
         showToast('Gagal membersihkan notifikasi.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
@@ -247,7 +225,7 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
         </div>
       )}
 
-      {localItems.length === 0 ? (
+      {effectiveItems.length === 0 ? (
         <div className="fn-card p-8 text-center">
           <p className="fn-display text-lg font-semibold">Belum ada notifikasi</p>
           <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
@@ -257,7 +235,7 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
       ) : (
         <div className="fn-card overflow-hidden">
           <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-            {localItems.map((n) => {
+            {effectiveItems.map((n) => {
               const isAnggaran = n.jenis === 'PERINGATAN_ANGGARAN';
               return (
                 <li

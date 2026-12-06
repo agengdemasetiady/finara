@@ -1,17 +1,11 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash, ArrowsClockwise } from '@phosphor-icons/react';
 import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { useToast } from '@/components/ui/ToastProvider';
 import { formatAngka, formatRupiah, formatTanggal, getTodayISO } from '@/lib/format';
-
-declare global {
-  interface Window {
-    __finaraDirty?: boolean;
-    __finaraPendingSyncCount?: number;
-  }
-}
+import { getFinaraStore, subscribeFinaraStore, updateFinaraStore } from './AppShell';
 
 export interface TagihanViewItem {
   id: string;
@@ -23,19 +17,9 @@ export interface TagihanViewItem {
   selisihHari: number;
 }
 
-function trackPendingSync(delta: number) {
-  if (typeof window === 'undefined') return;
-  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
-  window.__finaraPendingSyncCount = next;
-  if (next === 0) {
-    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
-  }
-}
-
 export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
   const { showToast } = useToast();
-
-  const [localItems, setLocalItems] = useState<TagihanViewItem[]>(items);
+  const [storeTick, setStoreTick] = useState(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
 
@@ -45,8 +29,25 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
   const [berulang, setBerulang] = useState(true);
 
   useEffect(() => {
-    setLocalItems(items);
-  }, [items]);
+    return subscribeFinaraStore(() => setStoreTick((t) => t + 1));
+  }, []);
+
+  const effectiveItems = useMemo(() => {
+    void storeTick;
+    const store = getFinaraStore().bills;
+    const deletedSet = new Set(store.deletedIds);
+    const base = items
+      .filter((t) => !deletedSet.has(t.id))
+      .map((t) => (t.id in store.toggled ? { ...t, aktif: store.toggled[t.id] } : t));
+    const baseIds = new Set(base.map((t) => t.id));
+    const extra = store.added
+      .filter((t) => !baseIds.has(t.id) && !deletedSet.has(t.id))
+      .map((t) => (t.id in store.toggled ? { ...t, aktif: store.toggled[t.id] } : t));
+
+    return [...base, ...extra].sort((a, b) =>
+      a.tanggal_jatuh_tempo.localeCompare(b.tanggal_jatuh_tempo)
+    );
+  }, [items, storeTick]);
 
   function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -77,14 +78,10 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       selisihHari,
     };
 
-    window.__finaraDirty = true;
-    trackPendingSync(1);
+    updateFinaraStore((store) => {
+      store.bills.added.push(optimisticBill);
+    });
 
-    setLocalItems((prev) =>
-      [...prev, optimisticBill].sort((a, b) =>
-        a.tanggal_jatuh_tempo.localeCompare(b.tanggal_jatuh_tempo)
-      )
-    );
     setNama('');
     setJumlahDigits('');
     setJatuhTempo('');
@@ -108,43 +105,45 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalItems((prev) => prev.filter((item) => item.id !== tempId));
+          updateFinaraStore((store) => {
+            store.bills.added = store.bills.added.filter((item) => item.id !== tempId);
+          });
           showToast(res.message || 'Gagal membuat pengingat tagihan.', 'error');
           return;
         }
-        if (res.bill) {
-          setLocalItems((prev) =>
-            prev.map((item) =>
+        updateFinaraStore((store) => {
+          if (res.bill) {
+            store.bills.added = store.bills.added.map((item) =>
               item.id === tempId ? { ...res.bill, selisihHari } : item
-            )
-          );
-        }
-        if (res.newNotification) {
-          window.dispatchEvent(
-            new CustomEvent('finara:notif-added', {
-              detail: res.newNotification,
-            })
-          );
-        }
+            );
+          }
+          if (res.newNotification) {
+            const exists = store.notifications.added.some(
+              (n) =>
+                n.id === res.newNotification.id ||
+                (res.newNotification.kunci_unik && n.kunci_unik === res.newNotification.kunci_unik)
+            );
+            if (!exists) {
+              store.notifications.added = [res.newNotification, ...store.notifications.added];
+            }
+          }
+        });
       })
       .catch(() => {
-        setLocalItems((prev) => prev.filter((item) => item.id !== tempId));
+        updateFinaraStore((store) => {
+          store.bills.added = store.bills.added.filter((item) => item.id !== tempId);
+        });
         showToast('Gagal terhubung ke server.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
   function handleToggle(id: string, targetAktif: boolean) {
     if (id.startsWith('temp-')) return;
-    const snapshot = localItems;
-    window.__finaraDirty = true;
-    trackPendingSync(1);
+    const prevVal = getFinaraStore().bills.toggled[id];
 
-    setLocalItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, aktif: targetAktif } : item))
-    );
+    updateFinaraStore((store) => {
+      store.bills.toggled[id] = targetAktif;
+    });
     showToast(targetAktif ? 'Pengingat diaktifkan.' : 'Pengingat dijeda.', 'success');
 
     void fetch('/api/quick-actions', {
@@ -156,38 +155,42 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalItems(snapshot);
+          updateFinaraStore((store) => {
+            if (prevVal === undefined) delete store.bills.toggled[id];
+            else store.bills.toggled[id] = prevVal;
+          });
           showToast(res.message, 'error');
         }
       })
       .catch(() => {
-        setLocalItems(snapshot);
+        updateFinaraStore((store) => {
+          if (prevVal === undefined) delete store.bills.toggled[id];
+          else store.bills.toggled[id] = prevVal;
+        });
         showToast('Gagal mengubah status tagihan.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
   function handleDelete(id: string) {
     if (id.startsWith('temp-')) return;
-    const snapshot = localItems;
-    window.__finaraDirty = true;
-    trackPendingSync(1);
 
     setConfirmDeleteId(null);
     setRemovingIds((prev) => ({ ...prev, [id]: true }));
+    showToast('Pengingat tagihan dihapus.', 'success');
 
     window.setTimeout(() => {
-      setLocalItems((prev) => prev.filter((item) => item.id !== id));
+      updateFinaraStore((store) => {
+        store.bills.added = store.bills.added.filter((item) => item.id !== id);
+        if (!store.bills.deletedIds.includes(id)) {
+          store.bills.deletedIds.push(id);
+        }
+      });
       setRemovingIds((prev) => {
         const next = { ...prev };
         delete next[id];
         return next;
       });
-    }, 160);
-
-    showToast('Pengingat tagihan dihapus.', 'success');
+    }, 150);
 
     void fetch('/api/quick-actions', {
       method: 'POST',
@@ -198,16 +201,17 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalItems(snapshot);
+          updateFinaraStore((store) => {
+            store.bills.deletedIds = store.bills.deletedIds.filter((item) => item !== id);
+          });
           showToast(res.message, 'error');
         }
       })
       .catch(() => {
-        setLocalItems(snapshot);
+        updateFinaraStore((store) => {
+          store.bills.deletedIds = store.bills.deletedIds.filter((item) => item !== id);
+        });
         showToast('Gagal menghapus pengingat tagihan.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
@@ -274,7 +278,7 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
         </div>
       </form>
 
-      {localItems.length === 0 ? (
+      {effectiveItems.length === 0 ? (
         <div className="fn-card p-8 text-center">
           <p className="fn-display text-lg font-semibold">Belum ada pengingat tagihan</p>
           <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
@@ -284,7 +288,7 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       ) : (
         <div className="fn-card overflow-hidden">
           <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-            {localItems.map((t) => {
+            {effectiveItems.map((t) => {
               const isRemoving = Boolean(removingIds[t.id]);
               const isTemp = t.id.startsWith('temp-');
               return (

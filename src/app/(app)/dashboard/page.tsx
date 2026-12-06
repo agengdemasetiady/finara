@@ -227,6 +227,7 @@ async function SaldoSection({ bulan, tahun }: { bulan: number; tahun: number }) 
       pengeluaran={ringkasan.pengeluaran}
       bulan={bulan}
       tahun={tahun}
+      serverTrxIds={trxBulanIni.map((t) => t.id)}
     />
   );
 }
@@ -533,12 +534,15 @@ async function TrendSection({ bulan, tahun }: { bulan: number; tahun: number }) 
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ bulan?: string; tahun?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const resolvedParams = await searchParams;
   const now = new Date();
-  const bulan = Math.min(12, Math.max(1, parseInt(resolvedParams.bulan || String(now.getMonth() + 1), 10)));
-  const tahun = Math.min(2100, Math.max(2020, parseInt(resolvedParams.tahun || String(now.getFullYear()), 10)));
+  const bulanRaw = Array.isArray(resolvedParams.bulan) ? resolvedParams.bulan[0] : resolvedParams.bulan;
+  const tahunRaw = Array.isArray(resolvedParams.tahun) ? resolvedParams.tahun[0] : resolvedParams.tahun;
+
+  const bulan = Math.min(12, Math.max(1, parseInt(bulanRaw || String(now.getMonth() + 1), 10)));
+  const tahun = Math.min(2100, Math.max(2020, parseInt(tahunRaw || String(now.getFullYear()), 10)));
   const subtitle = `Ringkasan keuangan ${getNamaBulan(bulan)} ${tahun}`;
 
   return (

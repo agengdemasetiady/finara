@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   PiggyBank,
   Plus,
@@ -10,13 +10,7 @@ import {
 } from '@phosphor-icons/react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { formatAngka, formatRupiah, formatTanggal, getTodayISO } from '@/lib/format';
-
-declare global {
-  interface Window {
-    __finaraDirty?: boolean;
-    __finaraPendingSyncCount?: number;
-  }
-}
+import { getFinaraStore, subscribeFinaraStore, updateFinaraStore } from './AppShell';
 
 export interface TargetTabunganView {
   id: string;
@@ -30,18 +24,9 @@ export interface TargetTabunganView {
   setoran: Array<{ id: string; jumlah: number; tanggal: string }>;
 }
 
-function trackPendingSync(delta: number) {
-  if (typeof window === 'undefined') return;
-  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
-  window.__finaraPendingSyncCount = next;
-  if (next === 0) {
-    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
-  }
-}
-
 export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
   const { showToast } = useToast();
-  const [localTargets, setLocalTargets] = useState<TargetTabunganView[]>(targets);
+  const [storeTick, setStoreTick] = useState(0);
   const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
 
   const [nama, setNama] = useState('');
@@ -56,8 +41,36 @@ export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
-    setLocalTargets(targets);
-  }, [targets]);
+    return subscribeFinaraStore(() => setStoreTick((t) => t + 1));
+  }, []);
+
+  const effectiveTargets = useMemo(() => {
+    void storeTick;
+    const store = getFinaraStore().savings;
+    const deletedSet = new Set(store.deletedIds);
+    const base = targets.filter((t) => !deletedSet.has(t.id));
+    const baseIds = new Set(base.map((t) => t.id));
+    const extra = store.added.filter((t) => !baseIds.has(t.id) && !deletedSet.has(t.id));
+
+    return [...base, ...extra].map((item) => {
+      const extraDeposits = store.deposits[item.id] || [];
+      if (extraDeposits.length === 0) return item;
+
+      const existingIds = new Set(item.setoran.map((s) => s.id));
+      const newDeposits = extraDeposits.filter((d) => !existingIds.has(d.id));
+      if (newDeposits.length === 0) return item;
+
+      const setoran = [...newDeposits, ...item.setoran];
+      const terkumpul = setoran.reduce((sum, s) => sum + Math.round(Number(s.jumlah)), 0);
+      const kurang = Math.max(0, item.targetJumlah - terkumpul);
+      const persentase =
+        item.targetJumlah > 0
+          ? Math.min(100, Math.round((terkumpul / item.targetJumlah) * 100))
+          : 0;
+      const tercapai = terkumpul >= item.targetJumlah;
+      return { ...item, terkumpul, kurang, persentase, tercapai, setoran };
+    });
+  }, [targets, storeTick]);
 
   function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -88,10 +101,10 @@ export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
       setoran: [],
     };
 
-    window.__finaraDirty = true;
-    trackPendingSync(1);
+    updateFinaraStore((store) => {
+      store.savings.added.push(optimisticTarget);
+    });
 
-    setLocalTargets((prev) => [...prev, optimisticTarget]);
     setNama('');
     setTargetDigits('');
     setTenggat('');
@@ -113,24 +126,25 @@ export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalTargets((prev) => prev.filter((item) => item.id !== tempId));
+          updateFinaraStore((store) => {
+            store.savings.added = store.savings.added.filter((item) => item.id !== tempId);
+          });
           showToast(res.message || 'Gagal membuat target tabungan.', 'error');
           return;
         }
         if (res.target?.id) {
-          setLocalTargets((prev) =>
-            prev.map((item) =>
+          updateFinaraStore((store) => {
+            store.savings.added = store.savings.added.map((item) =>
               item.id === tempId ? { ...item, id: res.target.id } : item
-            )
-          );
+            );
+          });
         }
       })
       .catch(() => {
-        setLocalTargets((prev) => prev.filter((item) => item.id !== tempId));
+        updateFinaraStore((store) => {
+          store.savings.added = store.savings.added.filter((item) => item.id !== tempId);
+        });
         showToast('Gagal membuat target tabungan.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
@@ -147,28 +161,17 @@ export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
     const targetId = depositTarget.id;
     const tanggalVal = depositDate;
     const tempDepositId = `temp-${Date.now()}`;
-    const snapshot = localTargets;
 
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
-    setLocalTargets((prev) =>
-      prev.map((item) => {
-        if (item.id !== targetId) return item;
-        const terkumpul = item.terkumpul + jumlah;
-        const kurang = Math.max(0, item.targetJumlah - terkumpul);
-        const persentase =
-          item.targetJumlah > 0
-            ? Math.min(100, Math.round((terkumpul / item.targetJumlah) * 100))
-            : 0;
-        const tercapai = terkumpul >= item.targetJumlah;
-        const setoran = [
-          { id: tempDepositId, jumlah, tanggal: tanggalVal },
-          ...item.setoran,
-        ];
-        return { ...item, terkumpul, kurang, persentase, tercapai, setoran };
-      })
-    );
+    updateFinaraStore((store) => {
+      if (!store.savings.deposits[targetId]) {
+        store.savings.deposits[targetId] = [];
+      }
+      store.savings.deposits[targetId].unshift({
+        id: tempDepositId,
+        jumlah,
+        tanggal: tanggalVal,
+      });
+    });
 
     setDepositTarget(null);
     setDepositDigits('');
@@ -190,53 +193,58 @@ export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalTargets(snapshot);
+          updateFinaraStore((store) => {
+            if (store.savings.deposits[targetId]) {
+              store.savings.deposits[targetId] = store.savings.deposits[targetId].filter(
+                (s) => s.id !== tempDepositId
+              );
+            }
+          });
           showToast(res.message || 'Gagal mencatat setoran.', 'error');
           return;
         }
         if (res.deposit?.id) {
-          setLocalTargets((prev) =>
-            prev.map((item) =>
-              item.id !== targetId
-                ? item
-                : {
-                    ...item,
-                    setoran: item.setoran.map((s) =>
-                      s.id === tempDepositId ? { ...s, id: res.deposit.id } : s
-                    ),
-                  }
-            )
-          );
+          updateFinaraStore((store) => {
+            if (store.savings.deposits[targetId]) {
+              store.savings.deposits[targetId] = store.savings.deposits[targetId].map((s) =>
+                s.id === tempDepositId ? { ...s, id: res.deposit.id } : s
+              );
+            }
+          });
         }
       })
       .catch(() => {
-        setLocalTargets(snapshot);
+        updateFinaraStore((store) => {
+          if (store.savings.deposits[targetId]) {
+            store.savings.deposits[targetId] = store.savings.deposits[targetId].filter(
+              (s) => s.id !== tempDepositId
+            );
+          }
+        });
         showToast('Gagal mencatat setoran.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
   function handleDelete(id: string) {
     if (id.startsWith('temp-')) return;
 
-    const snapshot = localTargets;
-    window.__finaraDirty = true;
-    trackPendingSync(1);
-
     setDeletingId(null);
     setRemovingIds((prev) => ({ ...prev, [id]: true }));
     showToast('Target tabungan dihapus.', 'success');
 
     window.setTimeout(() => {
-      setLocalTargets((prev) => prev.filter((item) => item.id !== id));
+      updateFinaraStore((store) => {
+        store.savings.added = store.savings.added.filter((item) => item.id !== id);
+        if (!store.savings.deletedIds.includes(id)) {
+          store.savings.deletedIds.push(id);
+        }
+      });
       setRemovingIds((prev) => {
         const next = { ...prev };
         delete next[id];
         return next;
       });
-    }, 180);
+    }, 150);
 
     void fetch('/api/quick-actions', {
       method: 'POST',
@@ -247,26 +255,17 @@ export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setRemovingIds((prev) => {
-            const next = { ...prev };
-            delete next[id];
-            return next;
+          updateFinaraStore((store) => {
+            store.savings.deletedIds = store.savings.deletedIds.filter((item) => item !== id);
           });
-          setLocalTargets(snapshot);
           showToast(res.message || 'Gagal menghapus target tabungan.', 'error');
         }
       })
       .catch(() => {
-        setRemovingIds((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
+        updateFinaraStore((store) => {
+          store.savings.deletedIds = store.savings.deletedIds.filter((item) => item !== id);
         });
-        setLocalTargets(snapshot);
         showToast('Gagal menghapus target tabungan.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
@@ -323,7 +322,7 @@ export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
       </form>
 
       {/* Kartu Kantong Tabungan */}
-      {localTargets.length === 0 ? (
+      {effectiveTargets.length === 0 ? (
         <div className="fn-card p-8 text-center">
           <p className="fn-display text-lg font-semibold">Belum ada target tabungan</p>
           <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
@@ -332,7 +331,7 @@ export function TabunganClient({ targets }: { targets: TargetTabunganView[] }) {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {localTargets.map((t) => {
+          {effectiveTargets.map((t) => {
             const isRemoving = Boolean(removingIds[t.id]);
             const isTemp = t.id.startsWith('temp-');
             return (

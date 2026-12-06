@@ -1,18 +1,12 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash, Warning } from '@phosphor-icons/react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, formatRupiah, getNamaBulan } from '@/lib/format';
+import { getFinaraStore, subscribeFinaraStore, updateFinaraStore } from './AppShell';
 import type { StatusAnggaran } from '@/lib/domain/anggaran';
-
-declare global {
-  interface Window {
-    __finaraDirty?: boolean;
-    __finaraPendingSyncCount?: number;
-  }
-}
 
 export interface AnggaranItemView {
   id: string;
@@ -35,15 +29,6 @@ export interface ExpenseCategoryOption {
   terpakai?: number;
 }
 
-function trackPendingSync(delta: number) {
-  if (typeof window === 'undefined') return;
-  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
-  window.__finaraPendingSyncCount = next;
-  if (next === 0) {
-    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
-  }
-}
-
 function hitungProgresLokal(batas: number, terpakai: number) {
   const sisa = batas - terpakai;
   const persentase = batas > 0 ? Math.round((terpakai / batas) * 100) : 0;
@@ -64,15 +49,100 @@ export function AnggaranClient({
   expenseCategories: ExpenseCategoryOption[];
 }) {
   const { showToast } = useToast();
-  const [localItems, setLocalItems] = useState<AnggaranItemView[]>(items);
+  const [storeTick, setStoreTick] = useState(0);
   const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
   const [selectedKat, setSelectedKat] = useState(expenseCategories[0]?.id || '');
   const [batasDigits, setBatasDigits] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
-    setLocalItems(items);
-  }, [items]);
+    return subscribeFinaraStore(() => setStoreTick((t) => t + 1));
+  }, []);
+
+  const effectiveExpenseCats = useMemo(() => {
+    void storeTick;
+    const catStore = getFinaraStore().categories;
+    const deletedSet = new Set(catStore.deletedIds);
+    const base = expenseCategories.filter((c) => !deletedSet.has(c.id));
+    const baseIds = new Set(base.map((c) => c.id));
+    const extra: ExpenseCategoryOption[] = catStore.added
+      .filter((c) => c.jenis === 'PENGELUARAN' && !baseIds.has(c.id) && !deletedSet.has(c.id))
+      .map((c) => ({
+        id: c.id,
+        nama: c.nama,
+        ikon: c.ikon || 'Wallet',
+        warna: c.warna || '#0B5C46',
+        terpakai: 0,
+      }));
+    return [...base, ...extra].sort((a, b) => a.nama.localeCompare(b.nama));
+  }, [expenseCategories, storeTick]);
+
+  useEffect(() => {
+    if (effectiveExpenseCats.length > 0 && !effectiveExpenseCats.some((c) => c.id === selectedKat)) {
+      setSelectedKat(effectiveExpenseCats[0].id);
+    }
+  }, [effectiveExpenseCats, selectedKat]);
+
+  const periodKey = `${tahun}-${bulan}`;
+
+  const effectiveItems = useMemo(() => {
+    void storeTick;
+    const store = getFinaraStore();
+    const bStore = store.budgets[periodKey];
+    const startDate = `${tahun}-${String(bulan).padStart(2, '0')}-01`;
+    const endDate =
+      bulan === 12 ? `${tahun + 1}-01-01` : `${tahun}-${String(bulan + 1).padStart(2, '0')}-01`;
+
+    const trxDeltaByKat = new Map<string, number>();
+    for (const t of store.trx.added) {
+      if (t.jenis === 'PENGELUARAN' && t.tanggal >= startDate && t.tanggal < endDate) {
+        trxDeltaByKat.set(t.id_kategori, (trxDeltaByKat.get(t.id_kategori) || 0) + Math.round(t.jumlah));
+      }
+    }
+    for (const t of Object.values(store.trx.deleted)) {
+      if (t.jenis === 'PENGELUARAN' && t.tanggal >= startDate && t.tanggal < endDate) {
+        trxDeltaByKat.set(t.id_kategori, (trxDeltaByKat.get(t.id_kategori) || 0) - Math.round(t.jumlah));
+      }
+    }
+    for (const [id, upd] of Object.entries(store.trx.updated)) {
+      const orig = store.trx.originals[id];
+      if (orig && orig.jenis === 'PENGELUARAN' && orig.tanggal >= startDate && orig.tanggal < endDate) {
+        trxDeltaByKat.set(orig.id_kategori, (trxDeltaByKat.get(orig.id_kategori) || 0) - Math.round(orig.jumlah));
+      }
+      if (upd.jenis === 'PENGELUARAN' && upd.tanggal >= startDate && upd.tanggal < endDate) {
+        trxDeltaByKat.set(upd.id_kategori, (trxDeltaByKat.get(upd.id_kategori) || 0) + Math.round(upd.jumlah));
+      }
+    }
+
+    const deletedIds = new Set(bStore?.deletedIds || []);
+    const deletedKatIds = new Set(bStore?.deletedKatIds || []);
+    const upsertedMap = bStore?.upserted || {};
+
+    const mergedMap = new Map<string, AnggaranItemView>();
+    for (const item of items) {
+      if (deletedIds.has(item.id) || deletedKatIds.has(item.idKategori)) continue;
+      const override = upsertedMap[item.idKategori];
+      const baseItem = override
+        ? { ...item, id: override.id, batas: override.batas }
+        : item;
+      const terpakai = Math.max(0, baseItem.terpakai + (trxDeltaByKat.get(item.idKategori) || 0));
+      mergedMap.set(item.idKategori, {
+        ...baseItem,
+        ...hitungProgresLokal(baseItem.batas, terpakai),
+      });
+    }
+
+    for (const [katId, upItem] of Object.entries(upsertedMap)) {
+      if (deletedKatIds.has(katId) || mergedMap.has(katId)) continue;
+      const terpakai = Math.max(0, upItem.terpakai + (trxDeltaByKat.get(katId) || 0));
+      mergedMap.set(katId, {
+        ...upItem,
+        ...hitungProgresLokal(upItem.batas, terpakai),
+      });
+    }
+
+    return Array.from(mergedMap.values());
+  }, [items, periodKey, bulan, tahun, storeTick]);
 
   function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -88,34 +158,34 @@ export function AnggaranClient({
     }
 
     const targetKat = selectedKat;
-    const cat = expenseCategories.find((c) => c.id === targetKat);
-    const existing = localItems.find((item) => item.idKategori === targetKat);
-    const snapshot = localItems;
-    const tempId = `temp-${Date.now()}`;
+    const cat = effectiveExpenseCats.find((c) => c.id === targetKat);
+    const existing = effectiveItems.find((item) => item.idKategori === targetKat);
+    const tempId = existing ? existing.id : `temp-${Date.now()}`;
+    const terpakaiBase = existing ? existing.terpakai : (cat?.terpakai ?? 0);
+    const prog = hitungProgresLokal(batas, terpakaiBase);
 
-    window.__finaraDirty = true;
-    trackPendingSync(1);
+    const prevStoreSlice = JSON.parse(
+      JSON.stringify(getFinaraStore().budgets[periodKey] || { upserted: {}, deletedIds: [], deletedKatIds: [] })
+    );
 
-    if (existing) {
-      const prog = hitungProgresLokal(batas, existing.terpakai);
-      setLocalItems((prev) =>
-        prev.map((item) =>
-          item.idKategori === targetKat ? { ...item, ...prog } : item
-        )
+    const optimisticItem: AnggaranItemView = {
+      id: tempId,
+      idKategori: targetKat,
+      nama: existing?.nama || cat?.nama || 'Kategori',
+      ikon: existing?.ikon || cat?.ikon || 'Wallet',
+      warna: existing?.warna || cat?.warna || '#0B5C46',
+      ...prog,
+    };
+
+    updateFinaraStore((store) => {
+      if (!store.budgets[periodKey]) {
+        store.budgets[periodKey] = { upserted: {}, deletedIds: [], deletedKatIds: [] };
+      }
+      store.budgets[periodKey].deletedKatIds = store.budgets[periodKey].deletedKatIds.filter(
+        (k) => k !== targetKat
       );
-    } else {
-      const terpakaiAwal = cat?.terpakai ?? 0;
-      const prog = hitungProgresLokal(batas, terpakaiAwal);
-      const optimisticItem: AnggaranItemView = {
-        id: tempId,
-        idKategori: targetKat,
-        nama: cat?.nama || 'Kategori',
-        ikon: cat?.ikon || 'Wallet',
-        warna: cat?.warna || '#0B5C46',
-        ...prog,
-      };
-      setLocalItems((prev) => [...prev, optimisticItem]);
-    }
+      store.budgets[periodKey].upserted[targetKat] = optimisticItem;
+    });
 
     setBatasDigits('');
     showToast('Anggaran tersimpan.', 'success');
@@ -137,76 +207,79 @@ export function AnggaranClient({
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setLocalItems(snapshot);
+          updateFinaraStore((store) => {
+            store.budgets[periodKey] = prevStoreSlice;
+          });
           showToast(res.message || 'Gagal menyimpan anggaran.', 'error');
           return;
         }
-        if (res.budget?.id && !existing) {
-          setLocalItems((prev) =>
-            prev.map((item) =>
-              item.id === tempId ? { ...item, id: res.budget.id } : item
-            )
-          );
+        if (res.budget?.id) {
+          updateFinaraStore((store) => {
+            if (store.budgets[periodKey]?.upserted[targetKat]) {
+              store.budgets[periodKey].upserted[targetKat].id = res.budget.id;
+            }
+          });
         }
       })
       .catch(() => {
-        setLocalItems(snapshot);
+        updateFinaraStore((store) => {
+          store.budgets[periodKey] = prevStoreSlice;
+        });
         showToast('Gagal menyimpan anggaran.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
-  function handleDelete(id: string) {
-    if (id.startsWith('temp-')) return;
+  function handleDelete(item: AnggaranItemView) {
+    if (item.id.startsWith('temp-')) return;
 
-    const snapshot = localItems;
-    window.__finaraDirty = true;
-    trackPendingSync(1);
+    const prevStoreSlice = JSON.parse(
+      JSON.stringify(getFinaraStore().budgets[periodKey] || { upserted: {}, deletedIds: [], deletedKatIds: [] })
+    );
 
     setDeletingId(null);
-    setRemovingIds((prev) => ({ ...prev, [id]: true }));
+    setRemovingIds((prev) => ({ ...prev, [item.id]: true }));
     showToast('Anggaran dihapus.', 'success');
 
     window.setTimeout(() => {
-      setLocalItems((prev) => prev.filter((item) => item.id !== id));
+      updateFinaraStore((store) => {
+        if (!store.budgets[periodKey]) {
+          store.budgets[periodKey] = { upserted: {}, deletedIds: [], deletedKatIds: [] };
+        }
+        if (!store.budgets[periodKey].deletedIds.includes(item.id)) {
+          store.budgets[periodKey].deletedIds.push(item.id);
+        }
+        if (!store.budgets[periodKey].deletedKatIds.includes(item.idKategori)) {
+          store.budgets[periodKey].deletedKatIds.push(item.idKategori);
+        }
+        delete store.budgets[periodKey].upserted[item.idKategori];
+      });
       setRemovingIds((prev) => {
         const next = { ...prev };
-        delete next[id];
+        delete next[item.id];
         return next;
       });
-    }, 180);
+    }, 150);
 
     void fetch('/api/quick-actions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
-      body: JSON.stringify({ action: 'delete_budget', id }),
+      body: JSON.stringify({ action: 'delete_budget', id: item.id }),
     })
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          setRemovingIds((prev) => {
-            const next = { ...prev };
-            delete next[id];
-            return next;
+          updateFinaraStore((store) => {
+            store.budgets[periodKey] = prevStoreSlice;
           });
-          setLocalItems(snapshot);
           showToast(res.message || 'Gagal menghapus anggaran.', 'error');
         }
       })
       .catch(() => {
-        setRemovingIds((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
+        updateFinaraStore((store) => {
+          store.budgets[periodKey] = prevStoreSlice;
         });
-        setLocalItems(snapshot);
         showToast('Gagal menghapus anggaran.', 'error');
-      })
-      .finally(() => {
-        trackPendingSync(-1);
       });
   }
 
@@ -223,7 +296,7 @@ export function AnggaranClient({
             onChange={(e) => setSelectedKat(e.target.value)}
             className="fn-input"
           >
-            {expenseCategories.map((c) => (
+            {effectiveExpenseCats.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.nama}
               </option>
@@ -255,7 +328,7 @@ export function AnggaranClient({
       </form>
 
       {/* Kartu Anggaran per Kategori */}
-      {localItems.length === 0 ? (
+      {effectiveItems.length === 0 ? (
         <div className="fn-card p-8 text-center">
           <p className="fn-display text-lg font-semibold">
             Belum ada anggaran untuk {getNamaBulan(bulan)} {tahun}
@@ -266,7 +339,7 @@ export function AnggaranClient({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {localItems.map((item) => {
+          {effectiveItems.map((item) => {
             const isRemoving = Boolean(removingIds[item.id]);
             const isTemp = item.id.startsWith('temp-');
             const barColor =
@@ -278,7 +351,7 @@ export function AnggaranClient({
 
             return (
               <article
-                key={item.id}
+                key={item.idKategori}
                 className={`fn-card p-5 flex flex-col gap-3.5 transition-all duration-200 ${
                   isRemoving ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
                 }`}
@@ -298,7 +371,7 @@ export function AnggaranClient({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleDelete(item.id)}
+                        onClick={() => handleDelete(item)}
                         className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer active:scale-95 transition-transform"
                         style={{ backgroundColor: 'var(--danger)' }}
                       >
