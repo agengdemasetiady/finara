@@ -4,7 +4,7 @@ import React, { useMemo, useState, useEffect, useRef, useTransition } from 'reac
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { MagnifyingGlass, PencilSimple, Trash, X } from '@phosphor-icons/react';
-import { ubahTransaksi, hapusTransaksi } from '@/lib/actions/transaksi';
+import { ubahTransaksi } from '@/lib/actions/transaksi';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, formatHariKelompok, formatRupiah, getTodayISO } from '@/lib/format';
@@ -281,16 +281,27 @@ export function TransaksiClient({
     setDeletingId(null);
     showToast('Transaksi dihapus.', 'success');
 
-    void hapusTransaksi(id).then((res) => {
-      if (!res.ok) {
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'delete_transaction', id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalTransactions(snapshot);
+          showToast(res.message, 'error');
+          return;
+        }
+        startRefresh(() => {
+          router.refresh();
+        });
+      })
+      .catch(() => {
         setLocalTransactions(snapshot);
-        showToast(res.message, 'error');
-        return;
-      }
-      startRefresh(() => {
-        router.refresh();
+        showToast('Gagal menghapus transaksi.', 'error');
       });
-    });
   }
 
   const todayISO = getTodayISO();

@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useOptimistic, useState, useTransition } from 'react';
+import React, { useEffect, useState, useTransition } from 'react';
+import { useRouter } from 'next/navigation';
 import { Plus, Trash, ArrowsClockwise } from '@phosphor-icons/react';
-import { buatTagihan, hapusTagihan, toggleStatusTagihan } from '@/lib/actions/tagihan';
 import { useToast } from '@/components/ui/ToastProvider';
 import { formatAngka, formatRupiah, formatTanggal } from '@/lib/format';
 
@@ -16,27 +16,12 @@ export interface TagihanViewItem {
   selisihHari: number;
 }
 
-type OptimisticAction =
-  | { type: 'toggle'; id: string; aktif: boolean }
-  | { type: 'delete'; id: string };
-
 export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
+  const router = useRouter();
   const { showToast } = useToast();
-  const [, startTransition] = useTransition();
+  const [, startRefresh] = useTransition();
 
-  const [optimisticItems, applyOptimistic] = useOptimistic(
-    items,
-    (state: TagihanViewItem[], action: OptimisticAction) => {
-      if (action.type === 'toggle') {
-        return state.map((item) =>
-          item.id === action.id ? { ...item, aktif: action.aktif } : item
-        );
-      }
-      return state.filter((item) => item.id !== action.id);
-    }
-  );
-
-  const [pendingToggleIds, setPendingToggleIds] = useState<Record<string, boolean>>({});
+  const [localItems, setLocalItems] = useState<TagihanViewItem[]>(items);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
 
@@ -45,6 +30,10 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
   const [jatuhTempo, setJatuhTempo] = useState('');
   const [berulang, setBerulang] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setLocalItems(items);
+  }, [items]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -60,13 +49,24 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
 
     setSaving(true);
     const nominal = jumlahDigits ? parseInt(jumlahDigits, 10) : null;
-    const res = await buatTagihan({
-      nama: nama.trim(),
-      jumlah: nominal,
-      tanggal_jatuh_tempo: jatuhTempo,
-      berulang,
-      aktif: true,
-    });
+    const res = await fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        action: 'create_bill',
+        payload: {
+          nama: nama.trim(),
+          jumlah: nominal,
+          tanggal_jatuh_tempo: jatuhTempo,
+          berulang,
+          aktif: true,
+        },
+      }),
+    })
+      .then((r) => r.json())
+      .catch(() => ({ ok: false, message: 'Gagal terhubung ke server.' }));
+
     setSaving(false);
 
     if (!res.ok) {
@@ -78,62 +78,82 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
     setJumlahDigits('');
     setJatuhTempo('');
     showToast(res.message, 'success');
-  }
-
-  function handleToggle(id: string, targetAktif: boolean) {
-    if (pendingToggleIds[id]) return;
-
-    setPendingToggleIds((prev) => ({ ...prev, [id]: true }));
-
-    startTransition(async () => {
-      applyOptimistic({ type: 'toggle', id, aktif: targetAktif });
-      const res = await toggleStatusTagihan(id, targetAktif);
-
-      setPendingToggleIds((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-
-      if (!res.ok) {
-        showToast(res.message, 'error');
-        return;
-      }
-
-      showToast(res.message, 'success');
+    startRefresh(() => {
+      router.refresh();
     });
   }
 
-  function handleDelete(id: string) {
-    if (removingIds[id]) return;
+  function handleToggle(id: string, targetAktif: boolean) {
+    const snapshot = localItems;
+    setLocalItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, aktif: targetAktif } : item))
+    );
+    showToast(targetAktif ? 'Pengingat diaktifkan.' : 'Pengingat dijeda.', 'success');
 
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'toggle_bill', id, aktif: targetAktif }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems(snapshot);
+          showToast(res.message, 'error');
+          return;
+        }
+        startRefresh(() => {
+          router.refresh();
+        });
+      })
+      .catch(() => {
+        setLocalItems(snapshot);
+        showToast('Gagal mengubah status tagihan.', 'error');
+      });
+  }
+
+  function handleDelete(id: string) {
+    const snapshot = localItems;
     setConfirmDeleteId(null);
     setRemovingIds((prev) => ({ ...prev, [id]: true }));
 
     window.setTimeout(() => {
-      startTransition(async () => {
-        applyOptimistic({ type: 'delete', id });
-        const res = await hapusTagihan(id);
+      setLocalItems((prev) => prev.filter((item) => item.id !== id));
+      setRemovingIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 160);
 
-        setRemovingIds((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
-        });
+    showToast('Pengingat tagihan dihapus.', 'success');
 
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'delete_bill', id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
         if (!res.ok) {
+          setLocalItems(snapshot);
           showToast(res.message, 'error');
           return;
         }
-
-        showToast(res.message, 'success');
+        startRefresh(() => {
+          router.refresh();
+        });
+      })
+      .catch(() => {
+        setLocalItems(snapshot);
+        showToast('Gagal menghapus pengingat tagihan.', 'error');
       });
-    }, 160);
   }
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Form Tambah Pengingat */}
       <form onSubmit={handleCreate} className="fn-card p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
         <div>
           <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
@@ -196,8 +216,7 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
         </div>
       </form>
 
-      {/* Daftar Tagihan */}
-      {optimisticItems.length === 0 ? (
+      {localItems.length === 0 ? (
         <div className="fn-card p-8 text-center">
           <p className="fn-display text-lg font-semibold">Belum ada pengingat tagihan</p>
           <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
@@ -207,8 +226,7 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       ) : (
         <div className="fn-card overflow-hidden">
           <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-            {optimisticItems.map((t) => {
-              const isToggling = Boolean(pendingToggleIds[t.id]);
+            {localItems.map((t) => {
               const isRemoving = Boolean(removingIds[t.id]);
               return (
                 <li
@@ -267,8 +285,7 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
                     <button
                       type="button"
                       onClick={() => handleToggle(t.id, !t.aktif)}
-                      disabled={isToggling}
-                      className="inline-flex items-center justify-center min-w-[82px] px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer active:scale-95 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
+                      className="inline-flex items-center justify-center min-w-[82px] px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer active:scale-95 transition-all duration-150"
                       style={{
                         backgroundColor: t.aktif ? 'var(--surface)' : 'var(--primary-soft)',
                         borderColor: t.aktif ? 'var(--border-strong)' : 'var(--primary)',

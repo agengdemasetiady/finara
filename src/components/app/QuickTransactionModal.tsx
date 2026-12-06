@@ -3,7 +3,6 @@
 import React, { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { PencilSimple, X } from '@phosphor-icons/react';
-import { tambahTransaksi } from '@/lib/actions/transaksi';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, getTodayISO } from '@/lib/format';
@@ -168,36 +167,55 @@ export function QuickTransactionModal({
     showToast('Tersimpan', 'success');
     onClose();
 
-    void tambahTransaksi(payload).then((res) => {
-      if (!res.ok) {
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        action: 'create_transaction',
+        payload,
+      }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          updatePendingSyncCount(-1);
+          window.dispatchEvent(
+            new CustomEvent('finara:trx-rollback', {
+              detail: { id: tempId },
+            })
+          );
+          showToast(res.message || 'Gagal menyimpan transaksi.', 'error');
+          return;
+        }
+
+        window.dispatchEvent(
+          new CustomEvent('finara:trx-confirmed', {
+            detail: { id: tempId },
+          })
+        );
+
+        if (res.warning) {
+          showToast(res.warning, 'warning');
+        }
+
+        startRefresh(() => {
+          router.refresh();
+        });
+
+        setTimeout(() => {
+          updatePendingSyncCount(-1);
+        }, 1500);
+      })
+      .catch(() => {
         updatePendingSyncCount(-1);
         window.dispatchEvent(
           new CustomEvent('finara:trx-rollback', {
             detail: { id: tempId },
           })
         );
-        showToast(res.message, 'error');
-        return;
-      }
-
-      window.dispatchEvent(
-        new CustomEvent('finara:trx-confirmed', {
-          detail: { id: tempId },
-        })
-      );
-
-      if (res.warning) {
-        showToast(res.warning, 'warning');
-      }
-
-      startRefresh(() => {
-        router.refresh();
+        showToast('Gagal terhubung ke server.', 'error');
       });
-
-      setTimeout(() => {
-        updatePendingSyncCount(-1);
-      }, 1500);
-    });
   }
 
   return (
