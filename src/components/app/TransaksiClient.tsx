@@ -12,6 +12,7 @@ import type { SimpleCategory } from './QuickTransactionModal';
 declare global {
   interface Window {
     __finaraDirty?: boolean;
+    __finaraPendingSyncCount?: number;
   }
 }
 
@@ -31,6 +32,15 @@ const FILTER_TABS = [
 ] as const;
 
 const JENIS_OPTIONS = ['PENGELUARAN', 'PEMASUKAN'] as const;
+
+function trackPendingSync(delta: number) {
+  if (typeof window === 'undefined') return;
+  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
+  window.__finaraPendingSyncCount = next;
+  if (next === 0) {
+    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
+  }
+}
 
 function AnimatedRupiah({
   value,
@@ -267,6 +277,8 @@ export function TransaksiClient({
     };
 
     window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setHighlightedIds((prev) => ({ ...prev, [targetId]: true }));
     setLocalTransactions((prev) =>
       prev
@@ -295,17 +307,33 @@ export function TransaksiClient({
         if (!res.ok) {
           setLocalTransactions(snapshot);
           showToast(res.message || 'Gagal memperbarui transaksi.', 'error');
+          return;
+        }
+        if (res.newNotification) {
+          window.dispatchEvent(
+            new CustomEvent('finara:notif-added', {
+              detail: res.newNotification,
+            })
+          );
+        }
+        if (res.warning) {
+          showToast(res.warning, 'warning');
         }
       })
       .catch(() => {
         setLocalTransactions(snapshot);
         showToast('Gagal memperbarui transaksi.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
       });
   }
 
   function handleDelete(id: string) {
     const snapshot = localTransactions;
     window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setLocalTransactions((prev) => prev.filter((row) => row.id !== id));
     setDeletingId(null);
     showToast('Transaksi dihapus.', 'success');
@@ -326,6 +354,9 @@ export function TransaksiClient({
       .catch(() => {
         setLocalTransactions(snapshot);
         showToast('Gagal menghapus transaksi.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
       });
   }
 

@@ -1,141 +1,398 @@
-import React, { Suspense } from 'react';
-import type { Metadata } from 'next';
-import { redirect } from 'next/navigation';
-import { getCurrentUserAkun } from '@/lib/supabase/server';
-import { hitungProgresAnggaran } from '@/lib/domain/anggaran';
-import { getNamaBulan } from '@/lib/format';
-import { AnggaranClient } from '@/components/app/AnggaranClient';
+'use client';
 
-export const metadata: Metadata = {
-  title: 'Anggaran',
-};
+import React, { useEffect, useState } from 'react';
+import { Plus, Trash, ArrowsClockwise } from '@phosphor-icons/react';
+import { differenceInCalendarDays, parseISO } from 'date-fns';
+import { useToast } from '@/components/ui/ToastProvider';
+import { formatAngka, formatRupiah, formatTanggal, getTodayISO } from '@/lib/format';
 
-function AnggaranSkeleton() {
-  return (
-    <div className="flex flex-col gap-4 animate-pulse">
-      <div className="fn-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-2">
-          <div className="h-3.5 w-32 rounded" style={{ backgroundColor: 'var(--border)' }} />
-          <div className="h-7 w-48 rounded-xl" style={{ backgroundColor: 'var(--border)' }} />
-        </div>
-        <div className="h-10 w-36 rounded-full" style={{ backgroundColor: 'var(--primary-soft)' }} />
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="fn-card p-5 flex flex-col gap-3.5">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div
-                  className="w-10 h-10 rounded-2xl shrink-0"
-                  style={{ backgroundColor: 'var(--primary-soft)' }}
-                />
-                <div className="space-y-1.5">
-                  <div className="h-4 w-28 rounded" style={{ backgroundColor: 'var(--border)' }} />
-                  <div className="h-3 w-20 rounded" style={{ backgroundColor: 'var(--bg)' }} />
-                </div>
-              </div>
-              <div className="h-6 w-14 rounded-full" style={{ backgroundColor: 'var(--bg)' }} />
-            </div>
-            <div className="h-2.5 w-full rounded-full" style={{ backgroundColor: 'var(--primary-soft)' }} />
-            <div className="flex justify-between">
-              <div className="h-3 w-24 rounded" style={{ backgroundColor: 'var(--border)' }} />
-              <div className="h-3 w-24 rounded" style={{ backgroundColor: 'var(--border)' }} />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+declare global {
+  interface Window {
+    __finaraDirty?: boolean;
+    __finaraPendingSyncCount?: number;
+  }
 }
 
-async function AnggaranDataSection({
-  bulan,
-  tahun,
-}: {
-  bulan: number;
-  tahun: number;
-}) {
-  const { supabase, user, akun } = await getCurrentUserAkun();
-  if (!user) redirect('/masuk');
-  if (akun?.peran === 'admin') redirect('/admin');
+export interface TagihanViewItem {
+  id: string;
+  nama: string;
+  jumlah: number | null;
+  tanggal_jatuh_tempo: string;
+  berulang: boolean;
+  aktif: boolean;
+  selisihHari: number;
+}
 
-  const profil = akun?.profil || 'kos';
-  const startDate = `${tahun}-${String(bulan).padStart(2, '0')}-01`;
-  const endDate =
-    bulan === 12 ? `${tahun + 1}-01-01` : `${tahun}-${String(bulan + 1).padStart(2, '0')}-01`;
+function trackPendingSync(delta: number) {
+  if (typeof window === 'undefined') return;
+  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
+  window.__finaraPendingSyncCount = next;
+  if (next === 0) {
+    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
+  }
+}
 
-  const [{ data: anggaranList }, { data: transaksiList }, { data: kategoriList }] = await Promise.all([
-    supabase
-      .from('anggaran')
-      .select('id, id_kategori, batas_jumlah')
-      .eq('id_pengguna', user.id)
-      .eq('bulan', bulan)
-      .eq('tahun', tahun),
-    supabase
-      .from('transaksi')
-      .select('id_kategori, jumlah, jenis')
-      .eq('id_pengguna', user.id)
-      .eq('jenis', 'PENGELUARAN')
-      .gte('tanggal', startDate)
-      .lt('tanggal', endDate),
-    supabase
-      .from('kategori')
-      .select('id, nama, jenis, ikon, warna')
-      .eq('jenis', 'PENGELUARAN')
-      .or(`and(is_bawaan.eq.true,profil_target.in.(semua,${profil})),id_pengguna.eq.${user.id}`)
-      .order('nama', { ascending: true }),
-  ]);
+export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
+  const { showToast } = useToast();
 
-  const kats = kategoriList || [];
-  const katMap = new Map(kats.map((k) => [k.id, k]));
+  const [localItems, setLocalItems] = useState<TagihanViewItem[]>(items);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
 
-  const items = (anggaranList || []).map((a) => {
-    const kat = katMap.get(a.id_kategori);
-    const trxKat = (transaksiList || []).filter((t) => t.id_kategori === a.id_kategori);
-    const prog = hitungProgresAnggaran(a.batas_jumlah, trxKat);
-    return {
-      id: a.id,
-      idKategori: a.id_kategori,
-      nama: kat?.nama || 'Kategori',
-      ikon: kat?.ikon || 'Wallet',
-      warna: kat?.warna || '#0B5C46',
-      ...prog,
+  const [nama, setNama] = useState('');
+  const [jumlahDigits, setJumlahDigits] = useState('');
+  const [jatuhTempo, setJatuhTempo] = useState('');
+  const [berulang, setBerulang] = useState(true);
+
+  useEffect(() => {
+    setLocalItems(items);
+  }, [items]);
+
+  function handleCreate(e: React.FormEvent) {
+    e.preventDefault();
+    if (nama.trim().length < 2) {
+      showToast('Nama tagihan minimal 2 karakter.', 'error');
+      return;
+    }
+    if (!jatuhTempo) {
+      showToast('Pilih tanggal jatuh tempo.', 'error');
+      return;
+    }
+
+    const tempId = `temp-${Date.now()}`;
+    const nominal = jumlahDigits ? parseInt(jumlahDigits, 10) : null;
+    const cleanNama = nama.trim();
+    const selisihHari = differenceInCalendarDays(
+      parseISO(jatuhTempo),
+      parseISO(getTodayISO())
+    );
+
+    const optimisticBill: TagihanViewItem = {
+      id: tempId,
+      nama: cleanNama,
+      jumlah: nominal && nominal > 0 ? nominal : null,
+      tanggal_jatuh_tempo: jatuhTempo,
+      berulang,
+      aktif: true,
+      selisihHari,
     };
-  });
 
-  return (
-    <AnggaranClient
-      bulan={bulan}
-      tahun={tahun}
-      items={items}
-      expenseCategories={kats.map((k) => ({ id: k.id, nama: k.nama }))}
-    />
-  );
-}
+    window.__finaraDirty = true;
+    trackPendingSync(1);
 
-export default async function AnggaranPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ bulan?: string; tahun?: string }>;
-}) {
-  const resolvedParams = await searchParams;
-  const now = new Date();
-  const bulan = Math.min(12, Math.max(1, parseInt(resolvedParams.bulan || String(now.getMonth() + 1), 10)));
-  const tahun = Math.min(2100, Math.max(2020, parseInt(resolvedParams.tahun || String(now.getFullYear()), 10)));
+    setLocalItems((prev) =>
+      [...prev, optimisticBill].sort((a, b) =>
+        a.tanggal_jatuh_tempo.localeCompare(b.tanggal_jatuh_tempo)
+      )
+    );
+    setNama('');
+    setJumlahDigits('');
+    setJatuhTempo('');
+    showToast('Pengingat tagihan ditambahkan.', 'success');
+
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        action: 'create_bill',
+        payload: {
+          nama: cleanNama,
+          jumlah: nominal,
+          tanggal_jatuh_tempo: optimisticBill.tanggal_jatuh_tempo,
+          berulang: optimisticBill.berulang,
+          aktif: true,
+        },
+      }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems((prev) => prev.filter((item) => item.id !== tempId));
+          showToast(res.message || 'Gagal membuat pengingat tagihan.', 'error');
+          return;
+        }
+        if (res.bill) {
+          setLocalItems((prev) =>
+            prev.map((item) =>
+              item.id === tempId ? { ...res.bill, selisihHari } : item
+            )
+          );
+        }
+        if (res.newNotification) {
+          window.dispatchEvent(
+            new CustomEvent('finara:notif-added', {
+              detail: res.newNotification,
+            })
+          );
+        }
+      })
+      .catch(() => {
+        setLocalItems((prev) => prev.filter((item) => item.id !== tempId));
+        showToast('Gagal terhubung ke server.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
+  }
+
+  function handleToggle(id: string, targetAktif: boolean) {
+    if (id.startsWith('temp-')) return;
+    const snapshot = localItems;
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
+    setLocalItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, aktif: targetAktif } : item))
+    );
+    showToast(targetAktif ? 'Pengingat diaktifkan.' : 'Pengingat dijeda.', 'success');
+
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'toggle_bill', id, aktif: targetAktif }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems(snapshot);
+          showToast(res.message, 'error');
+        }
+      })
+      .catch(() => {
+        setLocalItems(snapshot);
+        showToast('Gagal mengubah status tagihan.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
+  }
+
+  function handleDelete(id: string) {
+    if (id.startsWith('temp-')) return;
+    const snapshot = localItems;
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
+    setConfirmDeleteId(null);
+    setRemovingIds((prev) => ({ ...prev, [id]: true }));
+
+    window.setTimeout(() => {
+      setLocalItems((prev) => prev.filter((item) => item.id !== id));
+      setRemovingIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 160);
+
+    showToast('Pengingat tagihan dihapus.', 'success');
+
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'delete_bill', id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems(snapshot);
+          showToast(res.message, 'error');
+        }
+      })
+      .catch(() => {
+        setLocalItems(snapshot);
+        showToast('Gagal menghapus pengingat tagihan.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
+  }
 
   return (
     <div className="flex flex-col gap-5">
-      <div>
-        <h1 className="fn-display text-2xl sm:text-3xl font-semibold">Anggaran per Kategori</h1>
-        <p className="text-sm mt-0.5" style={{ color: 'var(--muted)' }}>
-          Atur batas pengeluaran {getNamaBulan(bulan)} {tahun}. Peringatan aktif otomatis di 80% dan 100%.
-        </p>
-      </div>
+      <form onSubmit={handleCreate} className="fn-card p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+        <div>
+          <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+            Nama tagihan
+          </label>
+          <input
+            type="text"
+            value={nama}
+            onChange={(e) => setNama(e.target.value)}
+            placeholder="Contoh: Bayar Kos"
+            className="fn-input"
+          />
+        </div>
 
-      <Suspense key={`${bulan}-${tahun}`} fallback={<AnggaranSkeleton />}>
-        <AnggaranDataSection bulan={bulan} tahun={tahun} />
-      </Suspense>
+        <div>
+          <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+            Nominal perkiraan (opsional)
+          </label>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={jumlahDigits ? formatAngka(jumlahDigits) : ''}
+            onChange={(e) => setJumlahDigits(e.target.value.replace(/\D/g, '').slice(0, 12))}
+            placeholder="Contoh: 750.000"
+            className="fn-input fn-num"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+            Tanggal jatuh tempo
+          </label>
+          <input
+            type="date"
+            value={jatuhTempo}
+            onChange={(e) => setJatuhTempo(e.target.value)}
+            className="fn-input"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={berulang}
+              onChange={(e) => setBerulang(e.target.checked)}
+              className="w-4 h-4 accent-[#0B5C46]"
+            />
+            <span>Bulanan</span>
+          </label>
+
+          <button
+            type="submit"
+            className="fn-btn fn-btn-primary active:scale-95 transition-transform"
+          >
+            <Plus size={18} weight="bold" />
+            <span>Tambah</span>
+          </button>
+        </div>
+      </form>
+
+      {localItems.length === 0 ? (
+        <div className="fn-card p-8 text-center">
+          <p className="fn-display text-lg font-semibold">Belum ada pengingat tagihan</p>
+          <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
+            Tambahkan jadwal kos, listrik, internet, atau langganan agar tidak terlambat bayar.
+          </p>
+        </div>
+      ) : (
+        <div className="fn-card overflow-hidden">
+          <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
+            {localItems.map((t) => {
+              const isRemoving = Boolean(removingIds[t.id]);
+              const isTemp = t.id.startsWith('temp-');
+              return (
+                <li
+                  key={t.id}
+                  className={`p-4 sm:px-5 flex items-center justify-between gap-3 flex-wrap transition-all duration-200 ${
+                    isRemoving ? 'opacity-0 scale-[0.98] pointer-events-none' : 'scale-100'
+                  }`}
+                  style={{ opacity: isRemoving ? 0 : t.aktif ? 1 : 0.8 }}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="font-semibold text-sm">{t.nama}</p>
+                      {t.berulang && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full"
+                          style={{ backgroundColor: 'var(--primary-soft)', color: 'var(--primary)' }}
+                        >
+                          <ArrowsClockwise size={12} />
+                          <span>Bulanan</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs mt-0.5 fn-num" style={{ color: 'var(--muted)' }}>
+                      Jatuh tempo {formatTanggal(t.tanggal_jatuh_tempo)}
+                      {t.jumlah ? ` • ${formatRupiah(t.jumlah)}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 sm:gap-2.5">
+                    <span
+                      className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-md fn-num select-none"
+                      style={{
+                        backgroundColor: !t.aktif
+                          ? 'var(--bg)'
+                          : t.selisihHari <= 3
+                            ? 'var(--accent-soft)'
+                            : 'var(--primary-soft)',
+                        color: !t.aktif
+                          ? 'var(--muted)'
+                          : t.selisihHari <= 3
+                            ? 'var(--accent-strong)'
+                            : 'var(--primary)',
+                      }}
+                    >
+                      <span>
+                        {!t.aktif
+                          ? 'Dijeda'
+                          : t.selisihHari < 0
+                            ? 'Lewat tempo'
+                            : t.selisihHari === 0
+                              ? 'Hari ini'
+                              : `${t.selisihHari} hari lagi`}
+                      </span>
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={isTemp}
+                      onClick={() => handleToggle(t.id, !t.aktif)}
+                      className="inline-flex items-center justify-center min-w-[82px] px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer active:scale-95 transition-all duration-150 disabled:opacity-50"
+                      style={{
+                        backgroundColor: t.aktif ? 'var(--surface)' : 'var(--primary-soft)',
+                        borderColor: t.aktif ? 'var(--border-strong)' : 'var(--primary)',
+                        color: t.aktif ? 'inherit' : 'var(--primary)',
+                      }}
+                    >
+                      <span>{t.aktif ? 'Jeda' : 'Aktifkan'}</span>
+                    </button>
+
+                    {confirmDeleteId === t.id ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(t.id)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer active:scale-95 transition-transform"
+                          style={{ backgroundColor: 'var(--danger)' }}
+                        >
+                          Hapus
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer active:scale-95 transition-transform"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isTemp}
+                        onClick={() => setConfirmDeleteId(t.id)}
+                        aria-label={`Hapus tagihan ${t.nama}`}
+                        className="p-2 rounded-xl border hover:opacity-80 active:scale-95 transition-all duration-150 cursor-pointer disabled:opacity-40"
+                        style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                      >
+                        <Trash size={16} />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

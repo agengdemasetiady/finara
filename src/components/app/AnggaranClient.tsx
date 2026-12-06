@@ -1,13 +1,18 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useEffect, useState } from 'react';
 import { Plus, Trash, Warning } from '@phosphor-icons/react';
-import { simpanAnggaran, hapusAnggaran } from '@/lib/actions/anggaran';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, formatRupiah, getNamaBulan } from '@/lib/format';
 import type { StatusAnggaran } from '@/lib/domain/anggaran';
+
+declare global {
+  interface Window {
+    __finaraDirty?: boolean;
+    __finaraPendingSyncCount?: number;
+  }
+}
 
 export interface AnggaranItemView {
   id: string;
@@ -30,61 +35,21 @@ export interface ExpenseCategoryOption {
   terpakai?: number;
 }
 
+function trackPendingSync(delta: number) {
+  if (typeof window === 'undefined') return;
+  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
+  window.__finaraPendingSyncCount = next;
+  if (next === 0) {
+    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
+  }
+}
+
 function hitungProgresLokal(batas: number, terpakai: number) {
   const sisa = batas - terpakai;
   const persentase = batas > 0 ? Math.round((terpakai / batas) * 100) : 0;
   const status: StatusAnggaran =
     persentase >= 100 ? 'terlampaui' : persentase >= 80 ? 'hampir_habis' : 'aman';
   return { batas, terpakai, sisa, persentase, status };
-}
-
-function AnggaranCardSkeleton() {
-  return (
-    <article
-      aria-hidden="true"
-      className="fn-card p-5 flex flex-col gap-3.5 animate-pulse"
-    >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <div
-            className="w-10 h-10 rounded-2xl shrink-0"
-            style={{ backgroundColor: 'var(--primary-soft)' }}
-          />
-          <div className="flex flex-col gap-2 flex-1 max-w-[190px]">
-            <div
-              className="h-4 w-28 rounded-md"
-              style={{ backgroundColor: 'var(--primary-soft)' }}
-            />
-            <div
-              className="h-3 w-40 rounded-md"
-              style={{ backgroundColor: 'var(--primary-soft)' }}
-            />
-          </div>
-        </div>
-        <div
-          className="w-8 h-8 rounded-xl shrink-0"
-          style={{ backgroundColor: 'var(--primary-soft)' }}
-        />
-      </div>
-
-      <div>
-        <div className="flex justify-between mb-2">
-          <div
-            className="h-3 w-20 rounded-md"
-            style={{ backgroundColor: 'var(--primary-soft)' }}
-          />
-          <div
-            className="h-3 w-24 rounded-md"
-            style={{ backgroundColor: 'var(--primary-soft)' }}
-          />
-        </div>
-        <div
-          className="h-2.5 w-full rounded-full"
-          style={{ backgroundColor: 'var(--primary-soft)' }}
-        />
-      </div>
-    </article>
-  );
 }
 
 export function AnggaranClient({
@@ -98,28 +63,19 @@ export function AnggaranClient({
   items: AnggaranItemView[];
   expenseCategories: ExpenseCategoryOption[];
 }) {
-  const router = useRouter();
   const { showToast } = useToast();
   const [localItems, setLocalItems] = useState<AnggaranItemView[]>(items);
   const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
-  const [pendingSkeletons, setPendingSkeletons] = useState<string[]>([]);
-  const [updatingKatIds, setUpdatingKatIds] = useState<Record<string, boolean>>({});
-  const pendingCountRef = useRef(0);
-  const deleteLockRef = useRef<Record<string, boolean>>({});
-
   const [selectedKat, setSelectedKat] = useState(expenseCategories[0]?.id || '');
   const [batasDigits, setBatasDigits] = useState('');
-  const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (pendingCountRef.current > 0) return;
     setLocalItems(items);
   }, [items]);
 
-  async function handleSave(e: React.FormEvent) {
+  function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (saving) return;
 
     const batas = parseInt(batasDigits || '0', 10);
     if (!selectedKat) {
@@ -134,42 +90,11 @@ export function AnggaranClient({
     const targetKat = selectedKat;
     const cat = expenseCategories.find((c) => c.id === targetKat);
     const existing = localItems.find((item) => item.idKategori === targetKat);
-    const skeletonId = `skeleton-${Date.now()}`;
+    const snapshot = localItems;
+    const tempId = `temp-${Date.now()}`;
 
-    setBatasDigits('');
-    setSaving(true);
-    pendingCountRef.current += 1;
-
-    if (existing) {
-      setUpdatingKatIds((prev) => ({ ...prev, [targetKat]: true }));
-    } else {
-      setPendingSkeletons((prev) => [...prev, skeletonId]);
-    }
-
-    const res = await simpanAnggaran({
-      id_kategori: targetKat,
-      bulan,
-      tahun,
-      batas_jumlah: batas,
-    });
-
-    pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
-    setSaving(false);
-
-    if (existing) {
-      setUpdatingKatIds((prev) => {
-        const next = { ...prev };
-        delete next[targetKat];
-        return next;
-      });
-    } else {
-      setPendingSkeletons((prev) => prev.filter((id) => id !== skeletonId));
-    }
-
-    if (!res.ok) {
-      showToast(res.message, 'error');
-      return;
-    }
+    window.__finaraDirty = true;
+    trackPendingSync(1);
 
     if (existing) {
       const prog = hitungProgresLokal(batas, existing.terpakai);
@@ -181,27 +106,65 @@ export function AnggaranClient({
     } else {
       const terpakaiAwal = cat?.terpakai ?? 0;
       const prog = hitungProgresLokal(batas, terpakaiAwal);
-      const savedItem: AnggaranItemView = {
-        id: `temp-${Date.now()}`,
+      const optimisticItem: AnggaranItemView = {
+        id: tempId,
         idKategori: targetKat,
         nama: cat?.nama || 'Kategori',
         ikon: cat?.ikon || 'Wallet',
         warna: cat?.warna || '#0B5C46',
         ...prog,
       };
-      setLocalItems((prev) => [...prev, savedItem]);
+      setLocalItems((prev) => [...prev, optimisticItem]);
     }
 
-    router.refresh();
-    showToast(res.message, 'success');
+    setBatasDigits('');
+    showToast('Anggaran tersimpan.', 'success');
+
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        action: 'save_budget',
+        payload: {
+          id_kategori: targetKat,
+          bulan,
+          tahun,
+          batas_jumlah: batas,
+        },
+      }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems(snapshot);
+          showToast(res.message || 'Gagal menyimpan anggaran.', 'error');
+          return;
+        }
+        if (res.budget?.id && !existing) {
+          setLocalItems((prev) =>
+            prev.map((item) =>
+              item.id === tempId ? { ...item, id: res.budget.id } : item
+            )
+          );
+        }
+      })
+      .catch(() => {
+        setLocalItems(snapshot);
+        showToast('Gagal menyimpan anggaran.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
   }
 
-  async function handleDelete(id: string) {
+  function handleDelete(id: string) {
     if (id.startsWith('temp-')) return;
-    if (deleteLockRef.current[id]) return;
 
-    deleteLockRef.current[id] = true;
     const snapshot = localItems;
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setDeletingId(null);
     setRemovingIds((prev) => ({ ...prev, [id]: true }));
     showToast('Anggaran dihapus.', 'success');
@@ -215,26 +178,37 @@ export function AnggaranClient({
       });
     }, 180);
 
-    pendingCountRef.current += 1;
-    const res = await hapusAnggaran(id);
-    pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
-    delete deleteLockRef.current[id];
-
-    if (!res.ok) {
-      setRemovingIds((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'delete_budget', id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setRemovingIds((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          setLocalItems(snapshot);
+          showToast(res.message || 'Gagal menghapus anggaran.', 'error');
+        }
+      })
+      .catch(() => {
+        setRemovingIds((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setLocalItems(snapshot);
+        showToast('Gagal menghapus anggaran.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
       });
-      setLocalItems(snapshot);
-      showToast(res.message, 'error');
-      return;
-    }
-
-    router.refresh();
   }
-
-  const hasCards = localItems.length > 0 || pendingSkeletons.length > 0;
 
   return (
     <div className="flex flex-col gap-5">
@@ -273,16 +247,15 @@ export function AnggaranClient({
 
         <button
           type="submit"
-          disabled={saving}
           className="fn-btn fn-btn-primary shrink-0 active:scale-95 transition-transform"
         >
           <Plus size={18} weight="bold" />
-          <span>{saving ? 'Menyimpan...' : 'Simpan batas'}</span>
+          <span>Simpan batas</span>
         </button>
       </form>
 
       {/* Kartu Anggaran per Kategori */}
-      {!hasCards ? (
+      {localItems.length === 0 ? (
         <div className="fn-card p-8 text-center">
           <p className="fn-display text-lg font-semibold">
             Belum ada anggaran untuk {getNamaBulan(bulan)} {tahun}
@@ -294,10 +267,6 @@ export function AnggaranClient({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {localItems.map((item) => {
-            if (updatingKatIds[item.idKategori]) {
-              return <AnggaranCardSkeleton key={item.id} />;
-            }
-
             const isRemoving = Boolean(removingIds[item.id]);
             const isTemp = item.id.startsWith('temp-');
             const barColor =
@@ -400,10 +369,6 @@ export function AnggaranClient({
               </article>
             );
           })}
-
-          {pendingSkeletons.map((skeletonId) => (
-            <AnggaranCardSkeleton key={skeletonId} />
-          ))}
         </div>
       )}
     </div>

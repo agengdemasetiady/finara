@@ -9,6 +9,7 @@ import { formatAngka, formatRupiah, formatTanggal, getTodayISO } from '@/lib/for
 declare global {
   interface Window {
     __finaraDirty?: boolean;
+    __finaraPendingSyncCount?: number;
   }
 }
 
@@ -22,6 +23,15 @@ export interface TagihanViewItem {
   selisihHari: number;
 }
 
+function trackPendingSync(delta: number) {
+  if (typeof window === 'undefined') return;
+  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
+  window.__finaraPendingSyncCount = next;
+  if (next === 0) {
+    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
+  }
+}
+
 export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
   const { showToast } = useToast();
 
@@ -33,15 +43,13 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
   const [jumlahDigits, setJumlahDigits] = useState('');
   const [jatuhTempo, setJatuhTempo] = useState('');
   const [berulang, setBerulang] = useState(true);
-  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setLocalItems(items);
   }, [items]);
 
-  async function handleCreate(e: React.FormEvent) {
+  function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    if (saving) return;
     if (nama.trim().length < 2) {
       showToast('Nama tagihan minimal 2 karakter.', 'error');
       return;
@@ -51,57 +59,89 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       return;
     }
 
-    setSaving(true);
+    const tempId = `temp-${Date.now()}`;
     const nominal = jumlahDigits ? parseInt(jumlahDigits, 10) : null;
+    const cleanNama = nama.trim();
+    const selisihHari = differenceInCalendarDays(
+      parseISO(jatuhTempo),
+      parseISO(getTodayISO())
+    );
 
-    const res = await fetch('/api/quick-actions', {
+    const optimisticBill: TagihanViewItem = {
+      id: tempId,
+      nama: cleanNama,
+      jumlah: nominal && nominal > 0 ? nominal : null,
+      tanggal_jatuh_tempo: jatuhTempo,
+      berulang,
+      aktif: true,
+      selisihHari,
+    };
+
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
+    setLocalItems((prev) =>
+      [...prev, optimisticBill].sort((a, b) =>
+        a.tanggal_jatuh_tempo.localeCompare(b.tanggal_jatuh_tempo)
+      )
+    );
+    setNama('');
+    setJumlahDigits('');
+    setJatuhTempo('');
+    showToast('Pengingat tagihan ditambahkan.', 'success');
+
+    void fetch('/api/quick-actions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
       body: JSON.stringify({
         action: 'create_bill',
         payload: {
-          nama: nama.trim(),
+          nama: cleanNama,
           jumlah: nominal,
-          tanggal_jatuh_tempo: jatuhTempo,
-          berulang,
+          tanggal_jatuh_tempo: optimisticBill.tanggal_jatuh_tempo,
+          berulang: optimisticBill.berulang,
           aktif: true,
         },
       }),
     })
       .then((r) => r.json())
-      .catch(() => ({ ok: false, message: 'Gagal terhubung ke server.' }));
-
-    setSaving(false);
-
-    if (!res.ok) {
-      showToast(res.message, 'error');
-      return;
-    }
-
-    window.__finaraDirty = true;
-
-    if (res.bill) {
-      const selisihHari = differenceInCalendarDays(
-        parseISO(res.bill.tanggal_jatuh_tempo),
-        parseISO(getTodayISO())
-      );
-      setLocalItems((prev) =>
-        [...prev, { ...res.bill, selisihHari }].sort((a, b) =>
-          a.tanggal_jatuh_tempo.localeCompare(b.tanggal_jatuh_tempo)
-        )
-      );
-    }
-
-    setNama('');
-    setJumlahDigits('');
-    setJatuhTempo('');
-    showToast(res.message, 'success');
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems((prev) => prev.filter((item) => item.id !== tempId));
+          showToast(res.message || 'Gagal membuat pengingat tagihan.', 'error');
+          return;
+        }
+        if (res.bill) {
+          setLocalItems((prev) =>
+            prev.map((item) =>
+              item.id === tempId ? { ...res.bill, selisihHari } : item
+            )
+          );
+        }
+        if (res.newNotification) {
+          window.dispatchEvent(
+            new CustomEvent('finara:notif-added', {
+              detail: res.newNotification,
+            })
+          );
+        }
+      })
+      .catch(() => {
+        setLocalItems((prev) => prev.filter((item) => item.id !== tempId));
+        showToast('Gagal terhubung ke server.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
   }
 
   function handleToggle(id: string, targetAktif: boolean) {
+    if (id.startsWith('temp-')) return;
     const snapshot = localItems;
     window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setLocalItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, aktif: targetAktif } : item))
     );
@@ -123,12 +163,18 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       .catch(() => {
         setLocalItems(snapshot);
         showToast('Gagal mengubah status tagihan.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
       });
   }
 
   function handleDelete(id: string) {
+    if (id.startsWith('temp-')) return;
     const snapshot = localItems;
     window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setConfirmDeleteId(null);
     setRemovingIds((prev) => ({ ...prev, [id]: true }));
 
@@ -159,6 +205,9 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       .catch(() => {
         setLocalItems(snapshot);
         showToast('Gagal menghapus pengingat tagihan.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
       });
   }
 
@@ -217,11 +266,10 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
 
           <button
             type="submit"
-            disabled={saving}
             className="fn-btn fn-btn-primary active:scale-95 transition-transform"
           >
             <Plus size={18} weight="bold" />
-            <span>{saving ? 'Menyimpan...' : 'Tambah'}</span>
+            <span>Tambah</span>
           </button>
         </div>
       </form>
@@ -238,6 +286,7 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
           <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
             {localItems.map((t) => {
               const isRemoving = Boolean(removingIds[t.id]);
+              const isTemp = t.id.startsWith('temp-');
               return (
                 <li
                   key={t.id}
@@ -294,8 +343,9 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
 
                     <button
                       type="button"
+                      disabled={isTemp}
                       onClick={() => handleToggle(t.id, !t.aktif)}
-                      className="inline-flex items-center justify-center min-w-[82px] px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer active:scale-95 transition-all duration-150"
+                      className="inline-flex items-center justify-center min-w-[82px] px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer active:scale-95 transition-all duration-150 disabled:opacity-50"
                       style={{
                         backgroundColor: t.aktif ? 'var(--surface)' : 'var(--primary-soft)',
                         borderColor: t.aktif ? 'var(--border-strong)' : 'var(--primary)',
@@ -327,9 +377,10 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
                     ) : (
                       <button
                         type="button"
+                        disabled={isTemp}
                         onClick={() => setConfirmDeleteId(t.id)}
                         aria-label={`Hapus tagihan ${t.nama}`}
-                        className="p-2 rounded-xl border hover:opacity-80 active:scale-95 transition-all duration-150 cursor-pointer"
+                        className="p-2 rounded-xl border hover:opacity-80 active:scale-95 transition-all duration-150 cursor-pointer disabled:opacity-40"
                         style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
                       >
                         <Trash size={16} />

@@ -2,15 +2,25 @@
 
 import React, { useEffect, useState } from 'react';
 import { Bell, Check, Checks, Trash, Warning } from '@phosphor-icons/react';
-import {
-  tandaiNotifikasiDibaca,
-  tandaiSemuaNotifikasiDibaca,
-  hapusNotifikasi,
-  hapusSemuaNotifikasiDibaca,
-} from '@/lib/actions/notifikasi';
 import { useToast } from '@/components/ui/ToastProvider';
 import { formatTanggal } from '@/lib/format';
 import type { Notifikasi } from '@/lib/types/database';
+
+declare global {
+  interface Window {
+    __finaraDirty?: boolean;
+    __finaraPendingSyncCount?: number;
+  }
+}
+
+function trackPendingSync(delta: number) {
+  if (typeof window === 'undefined') return;
+  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
+  window.__finaraPendingSyncCount = next;
+  if (next === 0) {
+    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
+  }
+}
 
 export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
   const { showToast } = useToast();
@@ -23,6 +33,17 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
   }, [items]);
 
   useEffect(() => {
+    function onNotifAdded(e: Event) {
+      const item = (e as CustomEvent<Notifikasi>).detail;
+      if (!item?.id) return;
+      setLocalItems((prev) => {
+        if (prev.some((n) => n.id === item.id || (item.kunci_unik && n.kunci_unik === item.kunci_unik))) {
+          return prev;
+        }
+        return [item, ...prev];
+      });
+    }
+
     function onNotifRead(e: Event) {
       const id = (e as CustomEvent<{ id: string }>).detail?.id;
       if (!id) return;
@@ -35,9 +56,11 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
       setLocalItems((prev) => prev.map((n) => ({ ...n, sudah_dibaca: true })));
     }
 
+    window.addEventListener('finara:notif-added', onNotifAdded);
     window.addEventListener('finara:notif-read', onNotifRead);
     window.addEventListener('finara:notif-read-all', onNotifReadAll);
     return () => {
+      window.removeEventListener('finara:notif-added', onNotifAdded);
       window.removeEventListener('finara:notif-read', onNotifRead);
       window.removeEventListener('finara:notif-read-all', onNotifReadAll);
     };
@@ -50,64 +73,132 @@ export function NotifikasiClient({ items }: { items: Notifikasi[] }) {
     if (notif.sudah_dibaca) return;
     const snapshot = localItems;
 
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setLocalItems((prev) =>
       prev.map((n) => (n.id === notif.id ? { ...n, sudah_dibaca: true } : n))
     );
     window.dispatchEvent(new CustomEvent('finara:notif-read', { detail: { id: notif.id } }));
 
-    void tandaiNotifikasiDibaca(notif.id).then((res) => {
-      if (!res.ok) {
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'read_notif', id: notif.id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems(snapshot);
+          showToast(res.message || 'Gagal memperbarui notifikasi.', 'error');
+        }
+      })
+      .catch(() => {
         setLocalItems(snapshot);
-        showToast(res.message, 'error');
-      }
-    });
+        showToast('Gagal memperbarui notifikasi.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
   }
 
   function handleReadAll() {
     if (unreadCount === 0) return;
     const snapshot = localItems;
 
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setLocalItems((prev) => prev.map((n) => ({ ...n, sudah_dibaca: true })));
     window.dispatchEvent(new CustomEvent('finara:notif-read-all'));
     showToast('Semua notifikasi ditandai sudah dibaca.', 'success');
 
-    void tandaiSemuaNotifikasiDibaca().then((res) => {
-      if (!res.ok) {
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'read_all_notifs' }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems(snapshot);
+          showToast(res.message || 'Gagal memperbarui notifikasi.', 'error');
+        }
+      })
+      .catch(() => {
         setLocalItems(snapshot);
-        showToast(res.message, 'error');
-      }
-    });
+        showToast('Gagal memperbarui notifikasi.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
   }
 
   function handleDeleteOne(id: string) {
     const snapshot = localItems;
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setConfirmDeleteId(null);
     setLocalItems((prev) => prev.filter((n) => n.id !== id));
     window.dispatchEvent(new CustomEvent('finara:notif-deleted', { detail: { id } }));
     showToast('Notifikasi dihapus.', 'success');
 
-    void hapusNotifikasi(id).then((res) => {
-      if (!res.ok) {
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'delete_notif', id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems(snapshot);
+          showToast(res.message || 'Gagal menghapus notifikasi.', 'error');
+        }
+      })
+      .catch(() => {
         setLocalItems(snapshot);
-        showToast(res.message, 'error');
-      }
-    });
+        showToast('Gagal menghapus notifikasi.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
   }
 
   function handleClearAllRead() {
     if (readCount === 0) return;
     const snapshot = localItems;
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
     setConfirmClearRead(false);
     setLocalItems((prev) => prev.filter((n) => !n.sudah_dibaca));
     window.dispatchEvent(new CustomEvent('finara:notif-cleared-read'));
     showToast('Notifikasi yang sudah dibaca dibersihkan.', 'success');
 
-    void hapusSemuaNotifikasiDibaca().then((res) => {
-      if (!res.ok) {
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'clear_read_notifs' }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalItems(snapshot);
+          showToast(res.message || 'Gagal membersihkan notifikasi.', 'error');
+        }
+      })
+      .catch(() => {
         setLocalItems(snapshot);
-        showToast(res.message, 'error');
-      }
-    });
+        showToast('Gagal membersihkan notifikasi.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
   }
 
   return (

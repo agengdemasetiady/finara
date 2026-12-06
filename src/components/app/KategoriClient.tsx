@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lock, Plus, Trash } from '@phosphor-icons/react';
-import { buatKategori, hapusKategori } from '@/lib/actions/kategori';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
   AVAILABLE_COLORS,
@@ -12,45 +11,169 @@ import {
 } from '@/components/ui/CategoryIcon';
 import type { JenisTrx, Kategori } from '@/lib/types/database';
 
+declare global {
+  interface Window {
+    __finaraDirty?: boolean;
+    __finaraPendingSyncCount?: number;
+  }
+}
+
+function trackPendingSync(delta: number) {
+  if (typeof window === 'undefined') return;
+  const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
+  window.__finaraPendingSyncCount = next;
+  if (next === 0) {
+    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
+  }
+}
+
 export function KategoriClient({ categories }: { categories: Kategori[] }) {
   const { showToast } = useToast();
+  const [localCategories, setLocalCategories] = useState<Kategori[]>(categories);
   const [tab, setTab] = useState<JenisTrx>('PENGELUARAN');
   const [nama, setNama] = useState('');
   const [ikon, setIkon] = useState('ForkKnife');
   const [warna, setWarna] = useState('#0B5C46');
-  const [saving, setSaving] = useState(false);
 
-  const filtered = categories.filter((c) => c.jenis === tab);
+  useEffect(() => {
+    setLocalCategories(categories);
+  }, [categories]);
 
-  async function handleAdd(e: React.FormEvent) {
+  const filtered = localCategories.filter((c) => c.jenis === tab);
+
+  function handleAdd(e: React.FormEvent) {
     e.preventDefault();
     if (nama.trim().length < 2) {
       showToast('Nama kategori minimal 2 karakter.', 'error');
       return;
     }
 
-    setSaving(true);
-    const res = await buatKategori({
-      nama: nama.trim(),
+    const cleanNama = nama.trim();
+    const tempId = `temp-${Date.now()}`;
+    const optimisticKat: Kategori = {
+      id: tempId,
+      nama: cleanNama,
       jenis: tab,
       ikon,
       warna,
-    });
-    setSaving(false);
+      profil_target: 'semua',
+      is_bawaan: false,
+      id_pengguna: 'temp',
+    };
 
-    if (!res.ok) {
-      showToast(res.message, 'error');
-      return;
-    }
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
+    setLocalCategories((prev) =>
+      [...prev, optimisticKat].sort((a, b) => {
+        if (a.is_bawaan !== b.is_bawaan) return a.is_bawaan ? -1 : 1;
+        return a.nama.localeCompare(b.nama);
+      })
+    );
+    window.dispatchEvent(
+      new CustomEvent('finara:category-added', {
+        detail: {
+          id: tempId,
+          nama: cleanNama,
+          jenis: tab,
+          ikon,
+          warna,
+        },
+      })
+    );
 
     setNama('');
-    showToast(res.message, 'success');
+    showToast('Kategori berhasil ditambahkan.', 'success');
+
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        action: 'create_category',
+        payload: {
+          nama: cleanNama,
+          jenis: optimisticKat.jenis,
+          ikon: optimisticKat.ikon,
+          warna: optimisticKat.warna,
+        },
+      }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalCategories((prev) => prev.filter((c) => c.id !== tempId));
+          window.dispatchEvent(
+            new CustomEvent('finara:category-deleted', { detail: { id: tempId } })
+          );
+          showToast(res.message || 'Gagal menambahkan kategori.', 'error');
+          return;
+        }
+        if (res.category) {
+          setLocalCategories((prev) =>
+            prev.map((c) => (c.id === tempId ? res.category : c))
+          );
+          window.dispatchEvent(
+            new CustomEvent('finara:category-confirmed', {
+              detail: { tempId, category: res.category },
+            })
+          );
+        }
+      })
+      .catch(() => {
+        setLocalCategories((prev) => prev.filter((c) => c.id !== tempId));
+        window.dispatchEvent(
+          new CustomEvent('finara:category-deleted', { detail: { id: tempId } })
+        );
+        showToast('Gagal menambahkan kategori.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
   }
 
-  async function handleDelete(id: string) {
-    const res = await hapusKategori(id);
-    if (!res.ok) showToast(res.message, 'error');
-    else showToast(res.message, 'success');
+  function handleDelete(id: string) {
+    if (id.startsWith('temp-')) return;
+    const snapshot = localCategories;
+    const targetCat = snapshot.find((c) => c.id === id);
+
+    window.__finaraDirty = true;
+    trackPendingSync(1);
+
+    setLocalCategories((prev) => prev.filter((c) => c.id !== id));
+    window.dispatchEvent(new CustomEvent('finara:category-deleted', { detail: { id } }));
+    showToast('Kategori dihapus.', 'success');
+
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'delete_category', id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalCategories(snapshot);
+          if (targetCat) {
+            window.dispatchEvent(
+              new CustomEvent('finara:category-added', { detail: targetCat })
+            );
+          }
+          showToast(res.message || 'Gagal menghapus kategori.', 'error');
+        }
+      })
+      .catch(() => {
+        setLocalCategories(snapshot);
+        if (targetCat) {
+          window.dispatchEvent(
+            new CustomEvent('finara:category-added', { detail: targetCat })
+          );
+        }
+        showToast('Gagal menghapus kategori.', 'error');
+      })
+      .finally(() => {
+        trackPendingSync(-1);
+      });
   }
 
   return (
@@ -146,43 +269,47 @@ export function KategoriClient({ categories }: { categories: Kategori[] }) {
           </div>
         </div>
 
-        <button type="submit" disabled={saving} className="fn-btn fn-btn-primary self-start">
+        <button type="submit" className="fn-btn fn-btn-primary self-start active:scale-95 transition-transform">
           <Plus size={18} weight="bold" />
-          <span>{saving ? 'Menyimpan...' : 'Tambah kategori'}</span>
+          <span>Tambah kategori</span>
         </button>
       </form>
 
       {/* Daftar Kategori */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {filtered.map((kat) => (
-          <div key={kat.id} className="fn-card p-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <CategoryIconChip ikon={kat.ikon} warna={kat.warna} size={40} />
-              <div className="min-w-0">
-                <p className="font-semibold text-sm truncate">{kat.nama}</p>
-                <p className="text-xs" style={{ color: 'var(--muted)' }}>
-                  {kat.is_bawaan ? 'Kategori bawaan' : 'Kategori pribadi'}
-                </p>
+        {filtered.map((kat) => {
+          const isTemp = kat.id.startsWith('temp-');
+          return (
+            <div key={kat.id} className="fn-card p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <CategoryIconChip ikon={kat.ikon} warna={kat.warna} size={40} />
+                <div className="min-w-0">
+                  <p className="font-semibold text-sm truncate">{kat.nama}</p>
+                  <p className="text-xs" style={{ color: 'var(--muted)' }}>
+                    {kat.is_bawaan ? 'Kategori bawaan' : 'Kategori pribadi'}
+                  </p>
+                </div>
               </div>
-            </div>
 
-            {kat.is_bawaan ? (
-              <span title="Kategori bawaan tidak dapat dihapus" style={{ color: 'var(--muted)' }}>
-                <Lock size={16} />
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleDelete(kat.id)}
-                aria-label={`Hapus kategori ${kat.nama}`}
-                className="p-2 rounded-xl border hover:opacity-80 cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
-              >
-                <Trash size={16} />
-              </button>
-            )}
-          </div>
-        ))}
+              {kat.is_bawaan ? (
+                <span title="Kategori bawaan tidak dapat dihapus" style={{ color: 'var(--muted)' }}>
+                  <Lock size={16} />
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isTemp}
+                  onClick={() => handleDelete(kat.id)}
+                  aria-label={`Hapus kategori ${kat.nama}`}
+                  className="p-2 rounded-xl border hover:opacity-80 cursor-pointer disabled:opacity-40"
+                  style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                >
+                  <Trash size={16} />
+                </button>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

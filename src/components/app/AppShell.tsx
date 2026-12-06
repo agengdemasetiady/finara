@@ -29,10 +29,6 @@ import {
   CircleNotch,
 } from '@phosphor-icons/react';
 import { keluarAkun } from '@/lib/actions/auth';
-import {
-  tandaiNotifikasiDibaca,
-  tandaiSemuaNotifikasiDibaca,
-} from '@/lib/actions/notifikasi';
 import { ThemeToggle } from './ThemeToggle';
 import { PeriodSelector } from './PeriodSelector';
 import { QuickTransactionModal, type SimpleCategory } from './QuickTransactionModal';
@@ -42,6 +38,7 @@ import type { Notifikasi, PeranAkun, ProfilTipe } from '@/lib/types/database';
 declare global {
   interface Window {
     __finaraDirty?: boolean;
+    __finaraPendingSyncCount?: number;
   }
 }
 
@@ -184,11 +181,14 @@ export default function AppShell({
   const [notifPopupOpen, setNotifPopupOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [pendingPath, setPendingPath] = useState<string | null>(null);
+  const [localCategories, setLocalCategories] = useState<SimpleCategory[]>(categories);
   const [localNotifs, setLocalNotifs] = useState<Notifikasi[]>(notifications);
+  const [unreadCountState, setUnreadCountState] = useState<number>(unreadNotifCount);
 
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const notifPopupRef = useRef<HTMLDivElement>(null);
   const mobileNotifSheetRef = useRef<HTMLDivElement>(null);
+  const idleRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     try {
@@ -214,38 +214,105 @@ export default function AppShell({
   }, []);
 
   useEffect(() => {
-    setLocalNotifs(notifications);
-  }, [notifications]);
+    setLocalCategories(categories);
+  }, [categories]);
 
   useEffect(() => {
+    setLocalNotifs(notifications);
+    setUnreadCountState(unreadNotifCount);
+  }, [notifications, unreadNotifCount]);
+
+  // Sinkronisasi kategori kustom secara live untuk modal Catat Cepat
+  useEffect(() => {
+    function onCategoryAdded(e: Event) {
+      const cat = (e as CustomEvent<SimpleCategory>).detail;
+      if (!cat?.id) return;
+      setLocalCategories((prev) =>
+        [...prev, cat].sort((a, b) => a.nama.localeCompare(b.nama))
+      );
+    }
+
+    function onCategoryConfirmed(e: Event) {
+      const detail = (e as CustomEvent<{ tempId: string; category?: SimpleCategory }>).detail;
+      if (!detail?.tempId || !detail.category) return;
+      setLocalCategories((prev) =>
+        prev.map((c) => (c.id === detail.tempId ? detail.category! : c))
+      );
+    }
+
+    function onCategoryDeleted(e: Event) {
+      const id = (e as CustomEvent<{ id: string }>).detail?.id;
+      if (!id) return;
+      setLocalCategories((prev) => prev.filter((c) => c.id !== id));
+    }
+
+    window.addEventListener('finara:category-added', onCategoryAdded);
+    window.addEventListener('finara:category-confirmed', onCategoryConfirmed);
+    window.addEventListener('finara:category-deleted', onCategoryDeleted);
+    return () => {
+      window.removeEventListener('finara:category-added', onCategoryAdded);
+      window.removeEventListener('finara:category-confirmed', onCategoryConfirmed);
+      window.removeEventListener('finara:category-deleted', onCategoryDeleted);
+    };
+  }, []);
+
+  // Sinkronisasi notifikasi secara live di topbar & drawer
+  useEffect(() => {
+    function onNotifAdded(e: Event) {
+      const item = (e as CustomEvent<Notifikasi>).detail;
+      if (!item?.id) return;
+      setLocalNotifs((prev) => {
+        if (prev.some((n) => n.id === item.id || (item.kunci_unik && n.kunci_unik === item.kunci_unik))) {
+          return prev;
+        }
+        if (!item.sudah_dibaca) {
+          setUnreadCountState((c) => c + 1);
+        }
+        return [item, ...prev];
+      });
+    }
+
     function onNotifRead(e: Event) {
       const id = (e as CustomEvent<{ id: string }>).detail?.id;
       if (!id) return;
-      setLocalNotifs((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, sudah_dibaca: true } : item))
-      );
+      setLocalNotifs((prev) => {
+        const target = prev.find((item) => item.id === id);
+        if (target && !target.sudah_dibaca) {
+          setUnreadCountState((c) => Math.max(0, c - 1));
+        }
+        return prev.map((item) => (item.id === id ? { ...item, sudah_dibaca: true } : item));
+      });
     }
 
     function onNotifReadAll() {
       setLocalNotifs((prev) => prev.map((item) => ({ ...item, sudah_dibaca: true })));
+      setUnreadCountState(0);
     }
 
     function onNotifDeleted(e: Event) {
       const id = (e as CustomEvent<{ id: string }>).detail?.id;
       if (!id) return;
-      setLocalNotifs((prev) => prev.filter((item) => item.id !== id));
+      setLocalNotifs((prev) => {
+        const target = prev.find((item) => item.id === id);
+        if (target && !target.sudah_dibaca) {
+          setUnreadCountState((c) => Math.max(0, c - 1));
+        }
+        return prev.filter((item) => item.id !== id);
+      });
     }
 
     function onNotifClearedRead() {
       setLocalNotifs((prev) => prev.filter((item) => !item.sudah_dibaca));
     }
 
+    window.addEventListener('finara:notif-added', onNotifAdded);
     window.addEventListener('finara:notif-read', onNotifRead);
     window.addEventListener('finara:notif-read-all', onNotifReadAll);
     window.addEventListener('finara:notif-deleted', onNotifDeleted);
     window.addEventListener('finara:notif-cleared-read', onNotifClearedRead);
 
     return () => {
+      window.removeEventListener('finara:notif-added', onNotifAdded);
       window.removeEventListener('finara:notif-read', onNotifRead);
       window.removeEventListener('finara:notif-read-all', onNotifReadAll);
       window.removeEventListener('finara:notif-deleted', onNotifDeleted);
@@ -253,29 +320,52 @@ export default function AppShell({
     };
   }, []);
 
-  const liveUnreadCount =
-    notifications.length > 0
-      ? localNotifs.filter((n) => !n.sudah_dibaca).length
-      : unreadNotifCount;
+  // Jadwalkan router.refresh() HANYA saat mutasi DB sudah selesai dan user berhenti pindah menu
+  const scheduleIdleBackgroundRefresh = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    if (idleRefreshTimerRef.current !== null) {
+      window.clearTimeout(idleRefreshTimerRef.current);
+      idleRefreshTimerRef.current = null;
+    }
+    if (!window.__finaraDirty) return;
+    if ((window.__finaraPendingSyncCount || 0) > 0) return;
+
+    idleRefreshTimerRef.current = window.setTimeout(() => {
+      idleRefreshTimerRef.current = null;
+      if (!window.__finaraDirty) return;
+      if ((window.__finaraPendingSyncCount || 0) > 0) return;
+      window.__finaraDirty = false;
+      startRefresh(() => {
+        router.refresh();
+      });
+    }, 1200);
+  }, [router]);
 
   useEffect(() => {
     setPendingPath(null);
     setProfileMenuOpen(false);
     setNotifPopupOpen(false);
+    scheduleIdleBackgroundRefresh();
 
-    if (typeof window !== 'undefined' && window.__finaraDirty) {
-      const timer = window.setTimeout(() => {
-        window.__finaraDirty = false;
-        startRefresh(() => {
-          router.refresh();
-        });
-      }, 450);
-      return () => window.clearTimeout(timer);
+    return () => {
+      if (idleRefreshTimerRef.current !== null) {
+        window.clearTimeout(idleRefreshTimerRef.current);
+        idleRefreshTimerRef.current = null;
+      }
+    };
+  }, [pathname, scheduleIdleBackgroundRefresh]);
+
+  useEffect(() => {
+    function onMutationSettled() {
+      scheduleIdleBackgroundRefresh();
     }
-  }, [pathname, router]);
+    window.addEventListener('finara:mutation-settled', onMutationSettled);
+    return () => window.removeEventListener('finara:mutation-settled', onMutationSettled);
+  }, [scheduleIdleBackgroundRefresh]);
 
   const handleLogoutCleanup = useCallback(() => {
     setLocalNotifs([]);
+    setUnreadCountState(0);
     window.dispatchEvent(new CustomEvent('finara:clear-cache'));
     try {
       if (typeof BroadcastChannel !== 'undefined') {
@@ -296,6 +386,7 @@ export default function AppShell({
       bc.onmessage = (event) => {
         if (event.data?.type === 'LOGOUT') {
           setLocalNotifs([]);
+          setUnreadCountState(0);
           window.dispatchEvent(new CustomEvent('finara:clear-cache'));
           router.replace('/masuk');
         }
@@ -305,6 +396,7 @@ export default function AppShell({
     const onStorageSync = (e: StorageEvent) => {
       if (e.key === 'finara-logout-sync' && e.newValue) {
         setLocalNotifs([]);
+        setUnreadCountState(0);
         window.dispatchEvent(new CustomEvent('finara:clear-cache'));
         router.replace('/masuk');
       }
@@ -346,6 +438,10 @@ export default function AppShell({
   const currentPath = pendingPath || pathname;
 
   function startNav(href: string) {
+    if (idleRefreshTimerRef.current !== null) {
+      window.clearTimeout(idleRefreshTimerRef.current);
+      idleRefreshTimerRef.current = null;
+    }
     if (href in PAGE_TITLES && href !== pathname) {
       setPendingPath(href);
     }
@@ -385,29 +481,59 @@ export default function AppShell({
   function handleReadSingleNotif(notif: Notifikasi) {
     if (notif.sudah_dibaca) return;
     const snapshot = localNotifs;
+    const prevUnread = unreadCountState;
+
     setLocalNotifs((prev) =>
       prev.map((item) => (item.id === notif.id ? { ...item, sudah_dibaca: true } : item))
     );
+    setUnreadCountState((c) => Math.max(0, c - 1));
     window.dispatchEvent(new CustomEvent('finara:notif-read', { detail: { id: notif.id } }));
 
-    void tandaiNotifikasiDibaca(notif.id).then((res) => {
-      if (!res.ok) {
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'read_notif', id: notif.id }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalNotifs(snapshot);
+          setUnreadCountState(prevUnread);
+        }
+      })
+      .catch(() => {
         setLocalNotifs(snapshot);
-      }
-    });
+        setUnreadCountState(prevUnread);
+      });
   }
 
   function handleReadAllNotifs() {
-    if (liveUnreadCount === 0) return;
+    if (unreadCountState === 0) return;
     const snapshot = localNotifs;
+    const prevUnread = unreadCountState;
+
     setLocalNotifs((prev) => prev.map((item) => ({ ...item, sudah_dibaca: true })));
+    setUnreadCountState(0);
     window.dispatchEvent(new CustomEvent('finara:notif-read-all'));
 
-    void tandaiSemuaNotifikasiDibaca().then((res) => {
-      if (!res.ok) {
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'read_all_notifs' }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalNotifs(snapshot);
+          setUnreadCountState(prevUnread);
+        }
+      })
+      .catch(() => {
         setLocalNotifs(snapshot);
-      }
-    });
+        setUnreadCountState(prevUnread);
+      });
   }
 
   return (
@@ -506,8 +632,8 @@ export default function AppShell({
                   prefetch={true}
                   title={
                     sidebarCollapsed
-                      ? liveUnreadCount > 0
-                        ? `Notifikasi (${liveUnreadCount})`
+                      ? unreadCountState > 0
+                        ? `Notifikasi (${unreadCountState})`
                         : 'Notifikasi'
                       : undefined
                   }
@@ -522,7 +648,7 @@ export default function AppShell({
                 >
                   <span className="relative shrink-0">
                     <Bell size={20} weight={currentPath === '/notifikasi' ? 'fill' : 'regular'} />
-                    {liveUnreadCount > 0 && (
+                    {unreadCountState > 0 && (
                       <span
                         className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full"
                         style={{ backgroundColor: 'var(--accent)' }}
@@ -535,12 +661,12 @@ export default function AppShell({
                     }`}
                   >
                     <span>Notifikasi</span>
-                    {liveUnreadCount > 0 && (
+                    {unreadCountState > 0 && (
                       <span
                         className="text-xs px-2 py-0.5 rounded-full font-semibold"
                         style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-strong)' }}
                       >
-                        {liveUnreadCount}
+                        {unreadCountState}
                       </span>
                     )}
                   </span>
@@ -699,12 +825,12 @@ export default function AppShell({
                     }}
                   >
                     <Bell size={18} weight={notifPopupOpen ? 'fill' : 'regular'} />
-                    {liveUnreadCount > 0 && (
+                    {unreadCountState > 0 && (
                       <span
                         className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center text-white"
                         style={{ backgroundColor: 'var(--accent-strong)' }}
                       >
-                        {liveUnreadCount > 9 ? '9+' : liveUnreadCount}
+                        {unreadCountState > 9 ? '9+' : unreadCountState}
                       </span>
                     )}
                   </button>
@@ -720,16 +846,16 @@ export default function AppShell({
                       >
                         <div className="flex items-center gap-2">
                           <h2 className="fn-display text-sm font-semibold">Notifikasi</h2>
-                          {liveUnreadCount > 0 && (
+                          {unreadCountState > 0 && (
                             <span
                               className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
                               style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-strong)' }}
                             >
-                              {liveUnreadCount} baru
+                              {unreadCountState} baru
                             </span>
                           )}
                         </div>
-                        {liveUnreadCount > 0 && (
+                        {unreadCountState > 0 && (
                           <button
                             type="button"
                             onClick={handleReadAllNotifs}
@@ -851,17 +977,17 @@ export default function AppShell({
             <div className="px-5 pt-4 pb-3 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
               <div className="flex items-center gap-2">
                 <h2 className="fn-display text-base font-semibold">Notifikasi</h2>
-                {liveUnreadCount > 0 && (
+                {unreadCountState > 0 && (
                   <span
                     className="text-xs font-semibold px-2 py-0.5 rounded-full"
                     style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-strong)' }}
                   >
-                    {liveUnreadCount} baru
+                    {unreadCountState} baru
                   </span>
                 )}
               </div>
               <div className="flex items-center gap-2">
-                {liveUnreadCount > 0 && (
+                {unreadCountState > 0 && (
                   <button
                     type="button"
                     onClick={handleReadAllNotifs}
@@ -1111,7 +1237,7 @@ export default function AppShell({
         <QuickTransactionModal
           open={catatOpen}
           onClose={() => setCatatOpen(false)}
-          categories={categories}
+          categories={localCategories}
         />
       )}
     </div>

@@ -32,15 +32,13 @@ function createRequestNonce(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function updatePendingSyncCount(delta: number) {
+function trackPendingSync(delta: number) {
   if (typeof window === 'undefined') return;
   const next = Math.max(0, (window.__finaraPendingSyncCount || 0) + delta);
   window.__finaraPendingSyncCount = next;
-  window.dispatchEvent(
-    new CustomEvent('finara:trx-sync-state', {
-      detail: { pendingCount: next },
-    })
-  );
+  if (next === 0) {
+    window.dispatchEvent(new CustomEvent('finara:mutation-settled'));
+  }
 }
 
 export function QuickTransactionModal({
@@ -148,7 +146,7 @@ export function QuickTransactionModal({
     };
 
     window.__finaraDirty = true;
-    updatePendingSyncCount(1);
+    trackPendingSync(1);
 
     window.dispatchEvent(
       new CustomEvent('finara:trx-optimistic-add', {
@@ -193,6 +191,14 @@ export function QuickTransactionModal({
           })
         );
 
+        if (res.newNotification) {
+          window.dispatchEvent(
+            new CustomEvent('finara:notif-added', {
+              detail: res.newNotification,
+            })
+          );
+        }
+
         if (res.warning) {
           showToast(res.warning, 'warning');
         }
@@ -206,7 +212,7 @@ export function QuickTransactionModal({
         showToast('Gagal terhubung ke server.', 'error');
       })
       .finally(() => {
-        updatePendingSyncCount(-1);
+        trackPendingSync(-1);
       });
   }
 
