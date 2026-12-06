@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useRef, useCallback, Suspense } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useTransition, Suspense } from 'react';
 import { useFormStatus } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -33,6 +33,7 @@ import {
   tandaiNotifikasiDibaca,
   tandaiSemuaNotifikasiDibaca,
 } from '@/lib/actions/notifikasi';
+import { consumeDirtyRoute, hasInFlightMutations } from '@/lib/quickSync';
 import { ThemeToggle } from './ThemeToggle';
 import { PeriodSelector } from './PeriodSelector';
 import { QuickTransactionModal, type SimpleCategory } from './QuickTransactionModal';
@@ -167,6 +168,7 @@ export default function AppShell({
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const [, startBackgroundRefresh] = useTransition();
   const isAdmin = akun.peran === 'admin';
   const navItems = isAdmin ? ADMIN_NAV : USER_NAV;
 
@@ -255,7 +257,23 @@ export default function AppShell({
     setPendingPath(null);
     setProfileMenuOpen(false);
     setNotifPopupOpen(false);
-  }, [pathname]);
+
+    if (!consumeDirtyRoute(pathname)) return;
+
+    const triggerRefresh = () => {
+      startBackgroundRefresh(() => {
+        router.refresh();
+      });
+    };
+
+    if (hasInFlightMutations()) {
+      window.addEventListener('finara:mutation-settled', triggerRefresh, { once: true });
+      return () => window.removeEventListener('finara:mutation-settled', triggerRefresh);
+    }
+
+    const timer = window.setTimeout(triggerRefresh, 60);
+    return () => window.clearTimeout(timer);
+  }, [pathname, router]);
 
   const handleLogoutCleanup = useCallback(() => {
     setLocalNotifs([]);
@@ -398,8 +416,9 @@ export default function AppShell({
       {/* Desktop Sidebar */}
       <aside
         aria-label="Navigasi aplikasi"
-        className={`hidden md:flex flex-col fixed inset-y-0 left-0 z-40 border-r transition-[width] duration-300 ease-in-out ${sidebarCollapsed ? 'w-[72px]' : 'w-[232px]'
-          }`}
+        className={`hidden md:flex flex-col fixed inset-y-0 left-0 z-40 border-r transition-[width] duration-300 ease-in-out ${
+          sidebarCollapsed ? 'w-[72px]' : 'w-[232px]'
+        }`}
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
       >
         <div className="p-3 flex flex-col gap-4 overflow-y-auto overflow-x-hidden flex-1">
@@ -469,8 +488,9 @@ export default function AppShell({
                 >
                   <Icon size={20} weight={active ? 'fill' : 'regular'} className="shrink-0" />
                   <span
-                    className={`transition-opacity duration-200 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                      }`}
+                    className={`transition-opacity duration-200 ${
+                      sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                    }`}
                   >
                     {item.label}
                   </span>
@@ -511,8 +531,9 @@ export default function AppShell({
                     )}
                   </span>
                   <span
-                    className={`transition-opacity duration-200 flex items-center gap-2 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                      }`}
+                    className={`transition-opacity duration-200 flex items-center gap-2 ${
+                      sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                    }`}
                   >
                     <span>Notifikasi</span>
                     {liveUnreadCount > 0 && (
@@ -568,8 +589,9 @@ export default function AppShell({
                 >
                   <GearSix
                     size={18}
-                    className={`shrink-0 transition-transform duration-300 ${settingsSpin ? 'rotate-90 scale-110' : 'group-hover:rotate-45'
-                      }`}
+                    className={`shrink-0 transition-transform duration-300 ${
+                      settingsSpin ? 'rotate-90 scale-110' : 'group-hover:rotate-45'
+                    }`}
                   />
                   <span>Pengaturan Akun</span>
                 </Link>
@@ -591,8 +613,9 @@ export default function AppShell({
             type="button"
             onClick={() => setProfileMenuOpen((prev) => !prev)}
             title={sidebarCollapsed ? `${akun.nama} (${labelSubProfil})` : undefined}
-            className={`w-full flex items-center gap-2.5 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.98] overflow-hidden ${sidebarCollapsed ? 'p-[5px]' : 'p-1.5'
-              }`}
+            className={`w-full flex items-center gap-2.5 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.98] overflow-hidden ${
+              sidebarCollapsed ? 'p-[5px]' : 'p-1.5'
+            }`}
             style={{
               backgroundColor: profileMenuOpen ? 'var(--primary-soft)' : 'var(--bg)',
               borderColor: profileMenuOpen ? 'var(--primary)' : 'var(--border)',
@@ -606,8 +629,9 @@ export default function AppShell({
             </div>
 
             <div
-              className={`min-w-0 transition-opacity duration-200 ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                }`}
+              className={`min-w-0 transition-opacity duration-200 ${
+                sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+              }`}
             >
               <p className="text-xs font-semibold truncate">{akun.nama}</p>
               <p className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
@@ -620,8 +644,9 @@ export default function AppShell({
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 pb-24 md:pb-8 transition-[padding] duration-300 ${sidebarCollapsed ? 'md:pl-[72px]' : 'md:pl-[232px]'
-          }`}
+        className={`flex-1 flex flex-col min-w-0 pb-24 md:pb-8 transition-[padding] duration-300 ${
+          sidebarCollapsed ? 'md:pl-[72px]' : 'md:pl-[232px]'
+        }`}
       >
         {/* Topbar */}
         <header

@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useEffect, useState } from 'react';
 import { Plus, Trash, ArrowsClockwise } from '@phosphor-icons/react';
+import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { useToast } from '@/components/ui/ToastProvider';
-import { formatAngka, formatRupiah, formatTanggal } from '@/lib/format';
+import { formatAngka, formatRupiah, formatTanggal, getTodayISO } from '@/lib/format';
+import { beginMutation, endMutation, markRoutesDirty } from '@/lib/quickSync';
 
 export interface TagihanViewItem {
   id: string;
@@ -17,9 +18,7 @@ export interface TagihanViewItem {
 }
 
 export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
-  const router = useRouter();
   const { showToast } = useToast();
-  const [, startRefresh] = useTransition();
 
   const [localItems, setLocalItems] = useState<TagihanViewItem[]>(items);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -48,7 +47,9 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
     }
 
     setSaving(true);
+    beginMutation();
     const nominal = jumlahDigits ? parseInt(jumlahDigits, 10) : null;
+
     const res = await fetch('/api/quick-actions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -65,7 +66,10 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       }),
     })
       .then((r) => r.json())
-      .catch(() => ({ ok: false, message: 'Gagal terhubung ke server.' }));
+      .catch(() => ({ ok: false, message: 'Gagal terhubung ke server.' }))
+      .finally(() => {
+        endMutation();
+      });
 
     setSaving(false);
 
@@ -74,13 +78,23 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       return;
     }
 
+    if (res.bill) {
+      const selisihHari = differenceInCalendarDays(
+        parseISO(res.bill.tanggal_jatuh_tempo),
+        parseISO(getTodayISO())
+      );
+      setLocalItems((prev) =>
+        [...prev, { ...res.bill, selisihHari }].sort((a, b) =>
+          a.tanggal_jatuh_tempo.localeCompare(b.tanggal_jatuh_tempo)
+        )
+      );
+    }
+
+    markRoutesDirty(['/dashboard'], '/tagihan');
     setNama('');
     setJumlahDigits('');
     setJatuhTempo('');
     showToast(res.message, 'success');
-    startRefresh(() => {
-      router.refresh();
-    });
   }
 
   function handleToggle(id: string, targetAktif: boolean) {
@@ -89,6 +103,9 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       prev.map((item) => (item.id === id ? { ...item, aktif: targetAktif } : item))
     );
     showToast(targetAktif ? 'Pengingat diaktifkan.' : 'Pengingat dijeda.', 'success');
+
+    beginMutation();
+    markRoutesDirty(['/dashboard'], '/tagihan');
 
     void fetch('/api/quick-actions', {
       method: 'POST',
@@ -101,15 +118,14 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
         if (!res.ok) {
           setLocalItems(snapshot);
           showToast(res.message, 'error');
-          return;
         }
-        startRefresh(() => {
-          router.refresh();
-        });
       })
       .catch(() => {
         setLocalItems(snapshot);
         showToast('Gagal mengubah status tagihan.', 'error');
+      })
+      .finally(() => {
+        endMutation();
       });
   }
 
@@ -129,6 +145,9 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
 
     showToast('Pengingat tagihan dihapus.', 'success');
 
+    beginMutation();
+    markRoutesDirty(['/dashboard'], '/tagihan');
+
     void fetch('/api/quick-actions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -140,15 +159,14 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
         if (!res.ok) {
           setLocalItems(snapshot);
           showToast(res.message, 'error');
-          return;
         }
-        startRefresh(() => {
-          router.refresh();
-        });
       })
       .catch(() => {
         setLocalItems(snapshot);
         showToast('Gagal menghapus pengingat tagihan.', 'error');
+      })
+      .finally(() => {
+        endMutation();
       });
   }
 

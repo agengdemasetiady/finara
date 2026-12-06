@@ -1,19 +1,14 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { PencilSimple, X } from '@phosphor-icons/react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, getTodayISO } from '@/lib/format';
+import { beginMutation, endMutation, markRoutesDirty } from '@/lib/quickSync';
 import { subDays, format } from 'date-fns';
 import type { JenisTrx } from '@/lib/types/database';
-
-declare global {
-  interface Window {
-    __finaraPendingSyncCount?: number;
-  }
-}
 
 export interface SimpleCategory {
   id: string;
@@ -52,9 +47,8 @@ export function QuickTransactionModal({
   onClose: () => void;
   categories: SimpleCategory[];
 }) {
-  const router = useRouter();
+  const pathname = usePathname();
   const { showToast } = useToast();
-  const [, startRefresh] = useTransition();
   const dialogRef = useRef<HTMLDivElement>(null);
   const amountRef = useRef<HTMLInputElement>(null);
   const submitGuardRef = useRef(false);
@@ -149,7 +143,9 @@ export function QuickTransactionModal({
       idempotencyKey,
     };
 
+    beginMutation();
     updatePendingSyncCount(1);
+    markRoutesDirty(['/dashboard', '/transaksi', '/anggaran', '/insight', '/laporan'], pathname);
 
     window.dispatchEvent(
       new CustomEvent('finara:trx-optimistic-add', {
@@ -179,7 +175,6 @@ export function QuickTransactionModal({
       .then((r) => r.json())
       .then((res) => {
         if (!res.ok) {
-          updatePendingSyncCount(-1);
           window.dispatchEvent(
             new CustomEvent('finara:trx-rollback', {
               detail: { id: tempId },
@@ -191,30 +186,25 @@ export function QuickTransactionModal({
 
         window.dispatchEvent(
           new CustomEvent('finara:trx-confirmed', {
-            detail: { id: tempId },
+            detail: { id: tempId, transaction: res.transaction || null },
           })
         );
 
         if (res.warning) {
           showToast(res.warning, 'warning');
         }
-
-        startRefresh(() => {
-          router.refresh();
-        });
-
-        setTimeout(() => {
-          updatePendingSyncCount(-1);
-        }, 1500);
       })
       .catch(() => {
-        updatePendingSyncCount(-1);
         window.dispatchEvent(
           new CustomEvent('finara:trx-rollback', {
             detail: { id: tempId },
           })
         );
         showToast('Gagal terhubung ke server.', 'error');
+      })
+      .finally(() => {
+        updatePendingSyncCount(-1);
+        endMutation();
       });
   }
 

@@ -1,13 +1,12 @@
 'use client';
 
-import React, { useMemo, useState, useEffect, useRef, useTransition } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { useRouter } from 'next/navigation';
 import { MagnifyingGlass, PencilSimple, Trash, X } from '@phosphor-icons/react';
-import { ubahTransaksi } from '@/lib/actions/transaksi';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, formatHariKelompok, formatRupiah, getTodayISO } from '@/lib/format';
+import { beginMutation, endMutation, markRoutesDirty } from '@/lib/quickSync';
 import type { JenisTrx } from '@/lib/types/database';
 import type { SimpleCategory } from './QuickTransactionModal';
 
@@ -79,14 +78,9 @@ export function TransaksiClient({
   transactions: TransaksiRow[];
   categories: SimpleCategory[];
 }) {
-  const router = useRouter();
   const { showToast } = useToast();
-  const [, startRefresh] = useTransition();
   const [localTransactions, setLocalTransactions] = useState<TransaksiRow[]>(transactions);
   const [highlightedIds, setHighlightedIds] = useState<Record<string, boolean>>({});
-  const [isSyncingNew, setIsSyncingNew] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? (window.__finaraPendingSyncCount || 0) > 0 : false
-  );
   const [filterPulse, setFilterPulse] = useState(false);
   const prevTransactionsRef = useRef<TransaksiRow[]>(transactions);
 
@@ -131,39 +125,61 @@ export function TransaksiClient({
           });
         }, 2000);
       }
-
-      setIsSyncingNew(false);
-      if (typeof window !== 'undefined') {
-        window.__finaraPendingSyncCount = 0;
-      }
     }
   }, [transactions]);
 
   useEffect(() => {
     setMounted(true);
 
-    if (typeof window !== 'undefined' && (window.__finaraPendingSyncCount || 0) > 0) {
-      setIsSyncingNew(true);
+    function onOptimisticAdd(e: Event) {
+      const detail = (e as CustomEvent<TransaksiRow>).detail;
+      if (!detail?.id) return;
+
+      setLocalTransactions((prev) =>
+        [detail, ...prev].sort((a, b) => b.tanggal.localeCompare(a.tanggal))
+      );
+      setHighlightedIds((prev) => ({ ...prev, [detail.id]: true }));
+      window.setTimeout(() => {
+        setHighlightedIds((prev) => {
+          const copy = { ...prev };
+          delete copy[detail.id];
+          return copy;
+        });
+      }, 2000);
     }
 
-    function onSyncState(e: Event) {
-      const count = (e as CustomEvent<{ pendingCount: number }>).detail?.pendingCount ?? 0;
-      setIsSyncingNew(count > 0);
+    function onTrxConfirmed(e: Event) {
+      const detail = (e as CustomEvent<{ id: string; transaction?: TransaksiRow | null }>).detail;
+      if (!detail?.id || !detail.transaction) return;
+      const confirmed = detail.transaction;
+
+      setLocalTransactions((prev) =>
+        prev.map((row) => (row.id === detail.id ? { ...confirmed, jumlah: Number(confirmed.jumlah) } : row))
+      );
+    }
+
+    function onTrxRollback(e: Event) {
+      const id = (e as CustomEvent<{ id: string }>).detail?.id;
+      if (!id) return;
+      setLocalTransactions((prev) => prev.filter((row) => row.id !== id));
     }
 
     function onClearCache() {
       setLocalTransactions([]);
       setHighlightedIds({});
-      setIsSyncingNew(false);
     }
 
-    window.addEventListener('finara:trx-sync-state', onSyncState);
+    window.addEventListener('finara:trx-optimistic-add', onOptimisticAdd);
+    window.addEventListener('finara:trx-confirmed', onTrxConfirmed);
+    window.addEventListener('finara:trx-rollback', onTrxRollback);
     window.addEventListener('finara:clear-cache', onClearCache);
 
     return () => {
       if (interactTimerRef.current) clearTimeout(interactTimerRef.current);
       if (filterPulseTimerRef.current) clearTimeout(filterPulseTimerRef.current);
-      window.removeEventListener('finara:trx-sync-state', onSyncState);
+      window.removeEventListener('finara:trx-optimistic-add', onOptimisticAdd);
+      window.removeEventListener('finara:trx-confirmed', onTrxConfirmed);
+      window.removeEventListener('finara:trx-rollback', onTrxRollback);
       window.removeEventListener('finara:clear-cache', onClearCache);
     };
   }, []);
@@ -262,17 +278,29 @@ export function TransaksiClient({
       });
     }, 1800);
 
-    void ubahTransaksi(targetId, payload).then((res) => {
-      if (!res.ok) {
+    beginMutation();
+    markRoutesDirty(['/dashboard', '/anggaran', '/insight', '/laporan'], '/transaksi');
+
+    void fetch('/api/quick-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ action: 'edit_transaction', id: targetId, payload }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res.ok) {
+          setLocalTransactions(snapshot);
+          showToast(res.message || 'Gagal memperbarui transaksi.', 'error');
+        }
+      })
+      .catch(() => {
         setLocalTransactions(snapshot);
-        showToast(res.message, 'error');
-        return;
-      }
-      if (res.warning) showToast(res.warning, 'warning');
-      startRefresh(() => {
-        router.refresh();
+        showToast('Gagal memperbarui transaksi.', 'error');
+      })
+      .finally(() => {
+        endMutation();
       });
-    });
   }
 
   function handleDelete(id: string) {
@@ -280,6 +308,9 @@ export function TransaksiClient({
     setLocalTransactions((prev) => prev.filter((row) => row.id !== id));
     setDeletingId(null);
     showToast('Transaksi dihapus.', 'success');
+
+    beginMutation();
+    markRoutesDirty(['/dashboard', '/anggaran', '/insight', '/laporan'], '/transaksi');
 
     void fetch('/api/quick-actions', {
       method: 'POST',
@@ -291,16 +322,15 @@ export function TransaksiClient({
       .then((res) => {
         if (!res.ok) {
           setLocalTransactions(snapshot);
-          showToast(res.message, 'error');
-          return;
+          showToast(res.message || 'Gagal menghapus transaksi.', 'error');
         }
-        startRefresh(() => {
-          router.refresh();
-        });
       })
       .catch(() => {
         setLocalTransactions(snapshot);
         showToast('Gagal menghapus transaksi.', 'error');
+      })
+      .finally(() => {
+        endMutation();
       });
   }
 
@@ -399,39 +429,6 @@ export function TransaksiClient({
         </div>
       </div>
 
-      {/* Skeleton Singkat saat Transaksi Baru Sedang Disimpan ke Server */}
-      {isSyncingNew && (
-        <section
-          aria-busy="true"
-          aria-label="Menyimpan transaksi terbaru"
-          className="fn-card overflow-hidden animate-pulse"
-        >
-          <div
-            className="px-4 sm:px-5 py-3 border-b flex items-center justify-between text-xs font-semibold"
-            style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--primary)' }}
-          >
-            <span className="inline-flex items-center gap-2">
-              <span
-                className="w-2 h-2 rounded-full animate-ping"
-                style={{ backgroundColor: 'var(--primary)' }}
-              />
-              Menyimpan transaksi terbaru...
-            </span>
-            <div className="h-3 w-20 rounded-md" style={{ backgroundColor: 'var(--border)' }} />
-          </div>
-          <div className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="w-10 h-10 rounded-2xl shrink-0" style={{ backgroundColor: 'var(--bg)' }} />
-              <div className="space-y-2 flex-1 max-w-[180px]">
-                <div className="h-3.5 w-28 rounded-lg" style={{ backgroundColor: 'var(--border)' }} />
-                <div className="h-3 w-20 rounded-lg" style={{ backgroundColor: 'var(--bg)' }} />
-              </div>
-            </div>
-            <div className="h-4 w-24 rounded-lg shrink-0" style={{ backgroundColor: 'var(--border)' }} />
-          </div>
-        </section>
-      )}
-
       {/* Micro-Skeleton saat Ganti Filter */}
       {filterPulse ? (
         <div className="fn-card overflow-hidden animate-pulse">
@@ -445,14 +442,12 @@ export function TransaksiClient({
           </div>
         </div>
       ) : grouped.length === 0 ? (
-        !isSyncingNew && (
-          <div className="fn-card p-8 text-center">
-            <p className="fn-display text-lg font-semibold">Tidak ada transaksi ditemukan</p>
-            <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
-              Coba ubah filter atau catat transaksi baru untuk periode ini.
-            </p>
-          </div>
-        )
+        <div className="fn-card p-8 text-center">
+          <p className="fn-display text-lg font-semibold">Tidak ada transaksi ditemukan</p>
+          <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
+            Coba ubah filter atau catat transaksi baru untuk periode ini.
+          </p>
+        </div>
       ) : (
         <div className="flex flex-col gap-4">
           {grouped.map(([tanggal, items]) => {
