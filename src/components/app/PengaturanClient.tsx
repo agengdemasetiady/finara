@@ -42,6 +42,10 @@ export function PengaturanClient({
 
   async function handleSaveSandi(e: React.FormEvent) {
     e.preventDefault();
+    if (sandiLama && sandiBaru && sandiLama === sandiBaru) {
+      showToast('Kata sandi baru tidak boleh sama dengan kata sandi lama.', 'error');
+      return;
+    }
     setSavingSandi(true);
     const res = await ubahKataSandi({ sandiLama, sandiBaru, konfirmasiSandi });
     setSavingSandi(false);

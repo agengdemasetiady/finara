@@ -131,6 +131,14 @@ export async function simpanSandiBaru(raw: unknown): Promise<ActionResult> {
   });
 
   if (error) {
+    const errMsg = error.message.toLowerCase();
+    if (
+      error.code === 'same_password' ||
+      errMsg.includes('different from the old password') ||
+      errMsg.includes('same password')
+    ) {
+      return { ok: false, message: 'Kata sandi baru tidak boleh sama dengan kata sandi lama.' };
+    }
     return { ok: false, message: 'Gagal memperbarui kata sandi. Tautan mungkin sudah kedaluwarsa.' };
   }
 
@@ -177,6 +185,10 @@ export async function ubahKataSandi(raw: unknown): Promise<ActionResult> {
     return { ok: false, message: parsed.error.issues[0]?.message || 'Periksa isian kata sandi.' };
   }
 
+  if (parsed.data.sandiLama === parsed.data.sandiBaru) {
+    return { ok: false, message: 'Kata sandi baru tidak boleh sama dengan kata sandi lama.' };
+  }
+
   const supabase = await createClient();
   const {
     data: { user },
@@ -200,6 +212,14 @@ export async function ubahKataSandi(raw: unknown): Promise<ActionResult> {
   });
 
   if (updateError) {
+    const errMsg = updateError.message.toLowerCase();
+    if (
+      updateError.code === 'same_password' ||
+      errMsg.includes('different from the old password') ||
+      errMsg.includes('same password')
+    ) {
+      return { ok: false, message: 'Kata sandi baru tidak boleh sama dengan kata sandi lama.' };
+    }
     return { ok: false, message: 'Gagal mengganti kata sandi.' };
   }
 
