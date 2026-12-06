@@ -1,14 +1,19 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { usePathname } from 'next/navigation';
 import { PencilSimple, X } from '@phosphor-icons/react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, getTodayISO } from '@/lib/format';
-import { beginMutation, endMutation, markRoutesDirty } from '@/lib/quickSync';
 import { subDays, format } from 'date-fns';
 import type { JenisTrx } from '@/lib/types/database';
+
+declare global {
+  interface Window {
+    __finaraDirty?: boolean;
+    __finaraPendingSyncCount?: number;
+  }
+}
 
 export interface SimpleCategory {
   id: string;
@@ -47,7 +52,6 @@ export function QuickTransactionModal({
   onClose: () => void;
   categories: SimpleCategory[];
 }) {
-  const pathname = usePathname();
   const { showToast } = useToast();
   const dialogRef = useRef<HTMLDivElement>(null);
   const amountRef = useRef<HTMLInputElement>(null);
@@ -143,9 +147,8 @@ export function QuickTransactionModal({
       idempotencyKey,
     };
 
-    beginMutation();
+    window.__finaraDirty = true;
     updatePendingSyncCount(1);
-    markRoutesDirty(['/dashboard', '/transaksi', '/anggaran', '/insight', '/laporan'], pathname);
 
     window.dispatchEvent(
       new CustomEvent('finara:trx-optimistic-add', {
@@ -204,7 +207,6 @@ export function QuickTransactionModal({
       })
       .finally(() => {
         updatePendingSyncCount(-1);
-        endMutation();
       });
   }
 

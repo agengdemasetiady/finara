@@ -52,6 +52,15 @@ export async function updateSession(request: NextRequest) {
     request,
   });
 
+  const isPrefetch =
+    request.headers.get('next-router-prefetch') === '1' ||
+    request.headers.get('purpose') === 'prefetch';
+
+  if (isPrefetch) {
+    applySecurityHeaders(supabaseResponse, false);
+    return supabaseResponse;
+  }
+
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
@@ -99,6 +108,7 @@ export async function updateSession(request: NextRequest) {
     applySecurityHeaders(redirectRes, false);
     return redirectRes;
   }
+
   const isRscRequest = request.headers.get('rsc') === '1';
 
   applySecurityHeaders(supabaseResponse, isProtected && !isRscRequest);

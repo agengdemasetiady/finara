@@ -5,7 +5,12 @@ import { Plus, Trash, ArrowsClockwise } from '@phosphor-icons/react';
 import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { useToast } from '@/components/ui/ToastProvider';
 import { formatAngka, formatRupiah, formatTanggal, getTodayISO } from '@/lib/format';
-import { beginMutation, endMutation, markRoutesDirty } from '@/lib/quickSync';
+
+declare global {
+  interface Window {
+    __finaraDirty?: boolean;
+  }
+}
 
 export interface TagihanViewItem {
   id: string;
@@ -47,7 +52,6 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
     }
 
     setSaving(true);
-    beginMutation();
     const nominal = jumlahDigits ? parseInt(jumlahDigits, 10) : null;
 
     const res = await fetch('/api/quick-actions', {
@@ -66,10 +70,7 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       }),
     })
       .then((r) => r.json())
-      .catch(() => ({ ok: false, message: 'Gagal terhubung ke server.' }))
-      .finally(() => {
-        endMutation();
-      });
+      .catch(() => ({ ok: false, message: 'Gagal terhubung ke server.' }));
 
     setSaving(false);
 
@@ -77,6 +78,8 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       showToast(res.message, 'error');
       return;
     }
+
+    window.__finaraDirty = true;
 
     if (res.bill) {
       const selisihHari = differenceInCalendarDays(
@@ -90,7 +93,6 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       );
     }
 
-    markRoutesDirty(['/dashboard'], '/tagihan');
     setNama('');
     setJumlahDigits('');
     setJatuhTempo('');
@@ -99,13 +101,11 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
 
   function handleToggle(id: string, targetAktif: boolean) {
     const snapshot = localItems;
+    window.__finaraDirty = true;
     setLocalItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, aktif: targetAktif } : item))
     );
     showToast(targetAktif ? 'Pengingat diaktifkan.' : 'Pengingat dijeda.', 'success');
-
-    beginMutation();
-    markRoutesDirty(['/dashboard'], '/tagihan');
 
     void fetch('/api/quick-actions', {
       method: 'POST',
@@ -123,14 +123,12 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       .catch(() => {
         setLocalItems(snapshot);
         showToast('Gagal mengubah status tagihan.', 'error');
-      })
-      .finally(() => {
-        endMutation();
       });
   }
 
   function handleDelete(id: string) {
     const snapshot = localItems;
+    window.__finaraDirty = true;
     setConfirmDeleteId(null);
     setRemovingIds((prev) => ({ ...prev, [id]: true }));
 
@@ -144,9 +142,6 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
     }, 160);
 
     showToast('Pengingat tagihan dihapus.', 'success');
-
-    beginMutation();
-    markRoutesDirty(['/dashboard'], '/tagihan');
 
     void fetch('/api/quick-actions', {
       method: 'POST',
@@ -164,9 +159,6 @@ export function TagihanClient({ items }: { items: TagihanViewItem[] }) {
       .catch(() => {
         setLocalItems(snapshot);
         showToast('Gagal menghapus pengingat tagihan.', 'error');
-      })
-      .finally(() => {
-        endMutation();
       });
   }
 

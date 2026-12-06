@@ -33,12 +33,17 @@ import {
   tandaiNotifikasiDibaca,
   tandaiSemuaNotifikasiDibaca,
 } from '@/lib/actions/notifikasi';
-import { consumeDirtyRoute, hasInFlightMutations } from '@/lib/quickSync';
 import { ThemeToggle } from './ThemeToggle';
 import { PeriodSelector } from './PeriodSelector';
 import { QuickTransactionModal, type SimpleCategory } from './QuickTransactionModal';
 import { getLabelProfil, formatTanggal } from '@/lib/format';
 import type { Notifikasi, PeranAkun, ProfilTipe } from '@/lib/types/database';
+
+declare global {
+  interface Window {
+    __finaraDirty?: boolean;
+  }
+}
 
 interface AppShellProps {
   akun: {
@@ -168,7 +173,7 @@ export default function AppShell({
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const [, startBackgroundRefresh] = useTransition();
+  const [, startRefresh] = useTransition();
   const isAdmin = akun.peran === 'admin';
   const navItems = isAdmin ? ADMIN_NAV : USER_NAV;
 
@@ -258,21 +263,15 @@ export default function AppShell({
     setProfileMenuOpen(false);
     setNotifPopupOpen(false);
 
-    if (!consumeDirtyRoute(pathname)) return;
-
-    const triggerRefresh = () => {
-      startBackgroundRefresh(() => {
-        router.refresh();
-      });
-    };
-
-    if (hasInFlightMutations()) {
-      window.addEventListener('finara:mutation-settled', triggerRefresh, { once: true });
-      return () => window.removeEventListener('finara:mutation-settled', triggerRefresh);
+    if (typeof window !== 'undefined' && window.__finaraDirty) {
+      const timer = window.setTimeout(() => {
+        window.__finaraDirty = false;
+        startRefresh(() => {
+          router.refresh();
+        });
+      }, 450);
+      return () => window.clearTimeout(timer);
     }
-
-    const timer = window.setTimeout(triggerRefresh, 60);
-    return () => window.clearTimeout(timer);
   }, [pathname, router]);
 
   const handleLogoutCleanup = useCallback(() => {

@@ -6,9 +6,14 @@ import { MagnifyingGlass, PencilSimple, Trash, X } from '@phosphor-icons/react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CategoryIconChip } from '@/components/ui/CategoryIcon';
 import { formatAngka, formatHariKelompok, formatRupiah, getTodayISO } from '@/lib/format';
-import { beginMutation, endMutation, markRoutesDirty } from '@/lib/quickSync';
 import type { JenisTrx } from '@/lib/types/database';
 import type { SimpleCategory } from './QuickTransactionModal';
+
+declare global {
+  interface Window {
+    __finaraDirty?: boolean;
+  }
+}
 
 export interface TransaksiRow {
   id: string;
@@ -261,6 +266,7 @@ export function TransaksiClient({
       id_kategori: editKat,
     };
 
+    window.__finaraDirty = true;
     setHighlightedIds((prev) => ({ ...prev, [targetId]: true }));
     setLocalTransactions((prev) =>
       prev
@@ -278,9 +284,6 @@ export function TransaksiClient({
       });
     }, 1800);
 
-    beginMutation();
-    markRoutesDirty(['/dashboard', '/anggaran', '/insight', '/laporan'], '/transaksi');
-
     void fetch('/api/quick-actions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -297,20 +300,15 @@ export function TransaksiClient({
       .catch(() => {
         setLocalTransactions(snapshot);
         showToast('Gagal memperbarui transaksi.', 'error');
-      })
-      .finally(() => {
-        endMutation();
       });
   }
 
   function handleDelete(id: string) {
     const snapshot = localTransactions;
+    window.__finaraDirty = true;
     setLocalTransactions((prev) => prev.filter((row) => row.id !== id));
     setDeletingId(null);
     showToast('Transaksi dihapus.', 'success');
-
-    beginMutation();
-    markRoutesDirty(['/dashboard', '/anggaran', '/insight', '/laporan'], '/transaksi');
 
     void fetch('/api/quick-actions', {
       method: 'POST',
@@ -328,9 +326,6 @@ export function TransaksiClient({
       .catch(() => {
         setLocalTransactions(snapshot);
         showToast('Gagal menghapus transaksi.', 'error');
-      })
-      .finally(() => {
-        endMutation();
       });
   }
 
